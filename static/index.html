@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<title>Redphone</title>
+		<link rel="stylesheet" href="app.css" />
+	</head>
+	<body>
+		<!-- LOGIN OVERLAY -->
+		<div class="login-overlay" id="loginOverlay">
+			<div class="login-card">
+				<div class="brand-row">
+					<span class="dot-lamp"></span>
+					<h1>Redphone</h1>
+				</div>
+				<p class="tag">direct line // authenticate to open channel</p>
+
+				<div class="field">
+					<label for="username">Username</label>
+					<input
+						id="username"
+						autocomplete="username"
+						placeholder="username"
+					/>
+				</div>
+				<div class="field">
+					<label for="password">Password</label>
+					<input
+						id="password"
+						type="password"
+						autocomplete="current-password"
+						placeholder="••••••••"
+					/>
+				</div>
+
+				<button class="connect-btn" id="connectBtn">Open Line</button>
+				<div class="login-error" id="loginError"></div>
+
+				<div class="server-line">
+					<span>ws endpoint</span>
+					<span id="serverEndpoint"></span>
+				</div>
+			</div>
+		</div>
+
+		<!-- APP -->
+		<header>
+			<div class="brand">
+				<span class="dot-lamp" id="lampDot"></span>
+				Redphone
+			</div>
+			<span class="status-text" id="statusText">disconnected</span>
+			<div class="spacer"></div>
+			<span class="who" id="whoText"></span>
+			<button class="btn-ghost" id="logoutBtn" disabled>Log Out</button>
+		</header>
+
+		<main>
+			<aside>
+				<div class="aside-section" style="padding-bottom: 0.2rem">
+					<div class="aside-label">Channels</div>
+				</div>
+				<ul class="channel-list" id="channelList"></ul>
+				<label class="notif-toggle" id="notifToggleRow">
+					<span>🔔 Notifications</span>
+					<input type="checkbox" id="notifToggle" />
+					<span class="notif-switch"></span>
+				</label>
+				<div class="aside-footer">
+					<div class="avatar" id="myAvatar">?</div>
+					<div class="me" id="myName">not connected</div>
+				</div>
+			</aside>
+
+			<section class="chat">
+				<div class="chat-header">
+					<div class="ch-name" id="chChannelName">
+						<span class="hash">#</span>—
+					</div>
+					<div class="ch-meta" id="chMeta"></div>
+				</div>
+
+				<div class="messages" id="messages">
+					<div class="empty-state" id="emptyState">
+						<div class="glyph">☏</div>
+						Log in and join a channel to start talking.
+					</div>
+				</div>
+
+				<div class="composer">
+					<form class="composer-inner" id="composerForm">
+						<textarea
+							id="messageInput"
+							placeholder="Message #channel…"
+							rows="1"
+							disabled
+						></textarea>
+						<input id="imageInput" type="file" hidden />
+						<button
+							class="upload-btn"
+							id="uploadBtn"
+							type="button"
+							disabled
+						>
+							File
+						</button>
+						<button
+							class="send-btn"
+							id="sendBtn"
+							type="submit"
+							disabled
+						>
+							Send
+						</button>
+					</form>
+					<div class="composer-hint">
+						Enter to send · Shift+Enter for a new line
+					</div>
+					<div class="drop-hint">
+						Drop or paste files here · Max 1 GB
+					</div>
+					<div class="upload-progress" id="uploadProgress">
+						<span
+							class="upload-progress-label"
+							id="uploadProgressLabel"
+							>0%</span
+						>
+						<div class="upload-progress-track">
+							<div
+								class="upload-progress-fill"
+								id="uploadProgressFill"
+							></div>
+						</div>
+						<button
+							class="upload-progress-cancel"
+							id="uploadProgressCancel"
+							type="button"
+						>
+							Cancel
+						</button>
+					</div>
+				</div>
+			</section>
+		</main>
+
+		<script src="app.js" defer></script>
+	</body>
+</html>
