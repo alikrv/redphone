@@ -31,7 +31,7 @@ use url::Url;
 #[derive(Parser)]
 #[command(
     name = "redphone",
-    version,
+    version = "v0.0.3",
     about = "Redphone chat server and terminal client"
 )]
 struct Cli {
@@ -98,6 +98,11 @@ struct AppState {
     /// replayed to every connection right after login.
     channel_history: HashMap<String, Vec<HistoryItem>>,
     connections: HashMap<String, mpsc::UnboundedSender<Message>>,
+    /// Channels whose config.toml entry has `show-user-join-messages` set
+    /// to true (or omitted — it defaults to true). "{user} joined
+    /// {channel}" / "{user} left {channel}" notices are only broadcast for
+    /// channels in this set.
+    show_join_messages_channels: HashSet<String>,
     pfp_dir: PathBuf,
     /// Where uploaded images/files are stored, as `images_dir/<username>/<filename>`.
     images_dir: PathBuf,
@@ -134,6 +139,10 @@ struct ChannelsFile {
     channels: Vec<ChannelConfig>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Deserialize, Clone)]
 struct ChannelConfig {
     name: String,
@@ -144,6 +153,11 @@ struct ChannelConfig {
     /// files without this field keep working.
     #[serde(default)]
     persistent: bool,
+    /// If false, "{user} joined {channel}" / "{user} left {channel}"
+    /// notices are not broadcast for this channel. Defaults to true so
+    /// existing config.toml files without this field keep working.
+    #[serde(rename = "show-user-join-messages", default = "default_true")]
+    show_user_join_messages: bool,
 }
 
 /// One saved message or image in a persistent channel's history.
@@ -369,6 +383,7 @@ async fn run_server(bind: String, dir: PathBuf) -> Result<()> {
     let mut channel_order = Vec::with_capacity(channel_configs.len());
     let mut channels = HashMap::with_capacity(channel_configs.len());
     let mut persistent_channels = HashSet::new();
+    let mut show_join_messages_channels = HashSet::new();
     for cfg in channel_configs {
         let name = cfg.name.trim();
         if name.is_empty() {
@@ -389,7 +404,10 @@ async fn run_server(bind: String, dir: PathBuf) -> Result<()> {
         channel_order.push(name.clone());
         channels.insert(name.clone(), HashSet::new());
         if cfg.persistent {
-            persistent_channels.insert(name);
+            persistent_channels.insert(name.clone());
+        }
+        if cfg.show_user_join_messages {
+            show_join_messages_channels.insert(name);
         }
     }
 
@@ -430,6 +448,7 @@ async fn run_server(bind: String, dir: PathBuf) -> Result<()> {
         persistent_channels,
         channel_history,
         connections: HashMap::new(),
+        show_join_messages_channels,
         pfp_dir,
         images_dir,
         history_dir,
@@ -1150,7 +1169,9 @@ async fn process_client_message(
             // Only announce + broadcast the first time THIS connection
             // does so, so logging in doesn't spam every channel with a
             // join notice; re-opening an already-opened channel is silent.
-            if joined_channels.insert(channel_name.clone()) {
+            if joined_channels.insert(channel_name.clone())
+                && state.show_join_messages_channels.contains(&channel_name)
+            {
                 let display_name = display_name_of(&state, &user);
                 broadcast(
                     &state,
@@ -1451,15 +1472,17 @@ fn leave_all_channels(state: &mut AppState, user: &str, entered: &HashSet<String
         }
     }
     for channel in entered {
-        broadcast(
-            state,
-            channel,
-            &ServerMessage::UserLeft {
-                channel: channel.clone(),
-                user: user.to_string(),
-                display_name: display_name.clone(),
-            },
-        );
+        if state.show_join_messages_channels.contains(channel) {
+            broadcast(
+                state,
+                channel,
+                &ServerMessage::UserLeft {
+                    channel: channel.clone(),
+                    user: user.to_string(),
+                    display_name: display_name.clone(),
+                },
+            );
+        }
     }
 }
 
