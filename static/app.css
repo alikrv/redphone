@@ -468,6 +468,19 @@ section.chat {
 	justify-content: center;
 	margin: 0.5rem 0;
 }
+.date-sep-row {
+	display: flex;
+	justify-content: center;
+	margin: 0.85rem 0 0.35rem;
+}
+.date-sep-row:first-child {
+	margin-top: 0;
+}
+.date-sep {
+	font-size: 0.68rem;
+	color: var(--text-faint);
+	letter-spacing: 0.04em;
+}
 .sys-pill {
 	font-size: 0.7rem;
 	letter-spacing: 0.03em;
@@ -666,22 +679,25 @@ section.chat {
 .msg-attachment-media {
 	display: flex;
 	flex-direction: column;
+	align-items: flex-start;
 	gap: 0.45rem;
 	margin-top: 0.35rem;
 	max-width: min(100%, 420px);
 }
 /* The <img>/<video> elements carry this class directly (see JS), so the
-     rules below target them by tag, not as a descendant wrapper. */
+     rules below target them by tag, not as a descendant wrapper. Sized to
+     their own intrinsic aspect ratio (capped by max-width/max-height)
+     rather than stretched to fill the container, so they don't get
+     letterboxed with bars. */
 img.msg-attachment-preview,
 video.msg-attachment-preview {
 	display: block;
-	width: 100%;
-	min-width: 0;
+	width: auto;
+	height: auto;
+	max-width: 100%;
 	max-height: 320px;
 	border-radius: 8px;
 	border: 1px solid var(--line);
-	overflow: hidden;
-	object-fit: contain;
 }
 img.msg-attachment-preview {
 	background: linear-gradient(
@@ -710,6 +726,73 @@ video.msg-attachment-preview {
 }
 .msg-attachment .attach-name {
 	overflow-wrap: anywhere;
+}
+
+/* Wraps an image/video preview so the three-dot menu can be positioned
+   relative to it, just inside the top-right corner. */
+.attach-preview-wrap {
+	position: relative;
+	display: inline-block;
+	max-width: 100%;
+}
+.attach-menu {
+	position: absolute;
+	top: 0.4rem;
+	right: 0.4rem;
+}
+.attach-menu-btn {
+	width: 22px;
+	height: 22px;
+	line-height: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: rgba(10, 10, 11, 0.65);
+	backdrop-filter: blur(2px);
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	border-radius: 5px;
+	color: var(--text);
+	font-size: 0.95rem;
+	cursor: pointer;
+	padding: 0;
+}
+.attach-menu-btn:hover {
+	background: rgba(10, 10, 11, 0.85);
+	border-color: rgba(255, 255, 255, 0.25);
+}
+.attach-menu-list {
+	display: none;
+	position: absolute;
+	top: calc(100% + 0.3rem);
+	right: 0;
+	min-width: max-content;
+	background: var(--panel-raised);
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	padding: 0.3rem;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+	z-index: 1;
+}
+.attach-menu.open .attach-menu-list {
+	display: block;
+}
+.attach-menu-list a {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.4rem 0.55rem;
+	border-radius: 4px;
+	color: var(--text);
+	text-decoration: none;
+	font-size: 0.78rem;
+	white-space: nowrap;
+}
+.attach-menu-list a:hover {
+	background: var(--panel);
+}
+.attach-menu-list .attach-name {
+	overflow-wrap: anywhere;
+	white-space: normal;
 }
 
 /* ---------- login overlay ---------- */

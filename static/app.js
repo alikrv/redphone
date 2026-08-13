@@ -79,6 +79,34 @@
 		return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 	}
 
+	function isSameDay(a, b) {
+		return (
+			a.getFullYear() === b.getFullYear() &&
+			a.getMonth() === b.getMonth() &&
+			a.getDate() === b.getDate()
+		);
+	}
+
+	// WhatsApp-style date separator label: "Today" / "Yesterday" / a full
+	// date, dropping the year when it's the current one.
+	function fmtDate(d) {
+		const now = new Date();
+		if (isSameDay(d, now)) return 'Today';
+		const yesterday = new Date(now);
+		yesterday.setDate(now.getDate() - 1);
+		if (isSameDay(d, yesterday)) return 'Yesterday';
+		const opts =
+			d.getFullYear() === now.getFullYear()
+				? { weekday: 'long', month: 'long', day: 'numeric' }
+				: {
+						weekday: 'long',
+						month: 'long',
+						day: 'numeric',
+						year: 'numeric',
+					};
+		return d.toLocaleDateString([], opts);
+	}
+
 	// ---- notifications (opt-in) ----
 	el.notifToggle.checked = notificationsEnabled;
 
@@ -306,7 +334,19 @@
 		}
 
 		let lastAuthor = null;
+		let lastDate = null;
 		for (const item of data.messages) {
+			if (!lastDate || !isSameDay(lastDate, item.time)) {
+				lastDate = item.time;
+				lastAuthor = null;
+				const sepRow = document.createElement('div');
+				sepRow.className = 'date-sep-row';
+				const sep = document.createElement('span');
+				sep.className = 'date-sep';
+				sep.textContent = fmtDate(item.time);
+				sepRow.appendChild(sep);
+				el.messages.appendChild(sepRow);
+			}
 			if (item.kind === 'sys' || item.kind === 'err') {
 				lastAuthor = null;
 				const row = document.createElement('div');
@@ -360,30 +400,66 @@
 				const media = document.createElement('div');
 				media.className = 'msg-attachment-media';
 				const kind = attachmentKind(item.filename || item.path || '');
-				if (kind === 'image') {
-					const img = document.createElement('img');
-					img.className = 'msg-attachment-preview';
-					img.src = attachmentUrl(item.path);
-					img.alt = item.filename || 'uploaded image';
-					img.loading = 'lazy';
-					img.onerror = () => img.remove();
-					media.appendChild(img);
-				} else if (kind === 'video') {
-					const video = document.createElement('video');
-					video.className = 'msg-attachment-preview';
-					video.controls = true;
-					video.preload = 'metadata';
-					video.src = attachmentUrl(item.path);
-					video.onerror = () => video.remove();
-					media.appendChild(video);
+				const url = attachmentUrl(item.path);
+				if (kind === 'image' || kind === 'video') {
+					const wrap = document.createElement('div');
+					wrap.className = 'attach-preview-wrap';
+					if (kind === 'image') {
+						const img = document.createElement('img');
+						img.className = 'msg-attachment-preview';
+						img.src = url;
+						img.alt = item.filename || 'uploaded image';
+						img.loading = 'lazy';
+						img.onerror = () => img.remove();
+						wrap.appendChild(img);
+					} else {
+						const video = document.createElement('video');
+						video.className = 'msg-attachment-preview';
+						video.controls = true;
+						video.preload = 'metadata';
+						video.src = url;
+						video.onerror = () => video.remove();
+						wrap.appendChild(video);
+					}
+
+					const menu = document.createElement('div');
+					menu.className = 'attach-menu';
+					const menuBtn = document.createElement('button');
+					menuBtn.type = 'button';
+					menuBtn.className = 'attach-menu-btn';
+					menuBtn.textContent = '⋯';
+					menuBtn.setAttribute('aria-label', 'Attachment options');
+					menuBtn.addEventListener('click', (e) => {
+						e.stopPropagation();
+						const wasOpen = menu.classList.contains('open');
+						document
+							.querySelectorAll('.attach-menu.open')
+							.forEach((m) => m.classList.remove('open'));
+						if (!wasOpen) menu.classList.add('open');
+					});
+					const menuList = document.createElement('div');
+					menuList.className = 'attach-menu-list';
+					const dlLink = document.createElement('a');
+					dlLink.href = url;
+					dlLink.target = '_blank';
+					dlLink.rel = 'noopener noreferrer';
+					dlLink.download = item.filename || '';
+					dlLink.innerHTML = `<span>📎</span><span class="attach-name">${escapeHtml(item.filename || 'download')}</span>`;
+					menuList.appendChild(dlLink);
+					menu.appendChild(menuBtn);
+					menu.appendChild(menuList);
+					wrap.appendChild(menu);
+
+					media.appendChild(wrap);
+				} else {
+					const link = document.createElement('a');
+					link.className = 'msg-attachment';
+					link.href = url;
+					link.target = '_blank';
+					link.rel = 'noopener noreferrer';
+					link.innerHTML = `<span>📎</span><span class="attach-name">${escapeHtml(item.filename || 'download')}</span>`;
+					media.appendChild(link);
 				}
-				const link = document.createElement('a');
-				link.className = 'msg-attachment';
-				link.href = attachmentUrl(item.path);
-				link.target = '_blank';
-				link.rel = 'noopener noreferrer';
-				link.innerHTML = `<span>📎</span><span class="attach-name">${escapeHtml(item.filename || 'download')}</span>`;
-				media.appendChild(link);
 				body.appendChild(media);
 			} else {
 				const text = document.createElement('div');
@@ -820,6 +896,12 @@
 			e.preventDefault();
 			sendFileUpload(file);
 		}
+	});
+
+	document.addEventListener('click', () => {
+		document
+			.querySelectorAll('.attach-menu.open')
+			.forEach((m) => m.classList.remove('open'));
 	});
 
 	function sendMessage() {
