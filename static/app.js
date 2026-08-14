@@ -88,9 +88,378 @@
 		replyPreviewCancel: document.getElementById('replyPreviewCancel'),
 	};
 
-	// A curated set of standard platform emoji for the reaction picker —
-	// rendered by the OS/browser emoji font, not custom images.
+	// A small set of quick-access emoji shown directly in the hover menu,
+	// for the common case of one-tap reacting. Rendered by the OS/browser
+	// emoji font, not custom images.
 	const EMOJI_CHOICES = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🎉', '👀'];
+
+	// Full emoji set for the "more" picker, grouped by category with a few
+	// search keywords per emoji. Not exhaustive, but covers the common
+	// ranges so people aren't limited to the eight quick-pick emoji above.
+	const EMOJI_CATEGORIES = [
+		{
+			name: 'Smileys',
+			emojis: [
+				['😀', 'grinning happy'],
+				['😃', 'grinning happy'],
+				['😄', 'happy laugh'],
+				['😁', 'grin'],
+				['😆', 'laugh xd'],
+				['😅', 'sweat laugh'],
+				['🤣', 'rofl laugh floor'],
+				['😂', 'joy laugh cry'],
+				['🙂', 'slight smile'],
+				['🙃', 'upside down'],
+				['😉', 'wink'],
+				['😊', 'blush smile'],
+				['😇', 'angel halo innocent'],
+				['🥰', 'love hearts'],
+				['😍', 'heart eyes love'],
+				['🤩', 'star eyes starstruck'],
+				['😘', 'kiss'],
+				['😗', 'kiss'],
+				['😚', 'kiss closed eyes'],
+				['😙', 'kiss smile'],
+				['😋', 'yum tongue tasty'],
+				['😛', 'tongue'],
+				['😜', 'wink tongue'],
+				['🤪', 'zany crazy'],
+				['😝', 'tongue closed eyes'],
+				['🤑', 'money mouth rich'],
+				['🤗', 'hug'],
+				['🤭', 'giggle oops'],
+				['🤫', 'shh quiet secret'],
+				['🤔', 'think hmm'],
+				['🤐', 'zip mouth silent'],
+				['🤨', 'eyebrow suspicious'],
+				['😐', 'neutral meh'],
+				['😑', 'expressionless blank'],
+				['😶', 'no mouth silent'],
+				['😏', 'smirk'],
+				['😒', 'unamused'],
+				['🙄', 'eye roll'],
+				['😬', 'grimace awkward'],
+				['🤥', 'lying pinocchio'],
+				['😌', 'relieved'],
+				['😔', 'pensive sad'],
+				['😪', 'sleepy'],
+				['🤤', 'drool'],
+				['😴', 'sleep zzz'],
+				['😷', 'mask sick'],
+				['🤒', 'thermometer sick'],
+				['🤕', 'hurt bandage'],
+				['🤢', 'nauseous sick'],
+				['🤮', 'vomit sick'],
+				['🥵', 'hot sweat'],
+				['🥶', 'cold freezing'],
+				['🥴', 'woozy drunk'],
+				['😵', 'dizzy'],
+				['🤯', 'mind blown'],
+				['🤠', 'cowboy'],
+				['🥳', 'party celebrate'],
+				['🥸', 'disguise'],
+				['😎', 'cool sunglasses'],
+				['🤓', 'nerd geek'],
+				['🧐', 'monocle'],
+				['😕', 'confused'],
+				['😟', 'worried'],
+				['🙁', 'frown'],
+				['☹️', 'frown sad'],
+				['😮', 'wow surprised'],
+				['😯', 'stunned'],
+				['😲', 'astonished shock'],
+				['😳', 'flushed embarrassed'],
+				['🥺', 'pleading please puppy'],
+				['😦', 'frown open mouth'],
+				['😧', 'anguished'],
+				['😨', 'fearful scared'],
+				['😰', 'anxious sweat'],
+				['😥', 'sad relieved'],
+				['😢', 'cry sad'],
+				['😭', 'sob cry'],
+				['😱', 'scream shock'],
+				['😖', 'confounded'],
+				['😣', 'persevere'],
+				['😞', 'disappointed'],
+				['😓', 'sweat sad'],
+				['😩', 'weary tired'],
+				['😫', 'tired exhausted'],
+				['🥱', 'yawn tired bored'],
+				['😤', 'triumph mad'],
+				['😡', 'angry mad rage'],
+				['😠', 'angry mad'],
+				['🤬', 'cursing angry swearing'],
+				['😈', 'devil evil smile'],
+				['👿', 'devil angry'],
+				['💀', 'skull dead'],
+				['☠️', 'skull crossbones dead'],
+				['💩', 'poop'],
+				['🤡', 'clown'],
+				['👻', 'ghost'],
+				['👽', 'alien'],
+				['🤖', 'robot'],
+			],
+		},
+		{
+			name: 'Gestures & People',
+			emojis: [
+				['👍', 'thumbs up good yes'],
+				['👎', 'thumbs down bad no'],
+				['👌', 'ok'],
+				['🤌', 'pinch fingers italian'],
+				['✌️', 'peace victory'],
+				['🤞', 'fingers crossed hope'],
+				['🤟', 'love you gesture'],
+				['🤘', 'rock on'],
+				['🤙', 'call me shaka'],
+				['👈', 'point left'],
+				['👉', 'point right'],
+				['👆', 'point up'],
+				['👇', 'point down'],
+				['☝️', 'point up one'],
+				['✋', 'hand stop high five'],
+				['🤚', 'raised back hand'],
+				['🖐️', 'hand fingers splayed'],
+				['🖖', 'vulcan salute spock'],
+				['👋', 'wave hello bye'],
+				['🤝', 'handshake deal'],
+				['🙏', 'pray please thanks'],
+				['✍️', 'writing hand'],
+				['💅', 'nails'],
+				['🤳', 'selfie'],
+				['💪', 'muscle strong flex'],
+				['🦾', 'mechanical arm'],
+				['🖕', 'middle finger'],
+				['👏', 'clap applause'],
+				['🙌', 'raised hands celebrate'],
+				['👐', 'open hands'],
+				['🤲', 'open hands palms'],
+				['👊', 'fist bump punch'],
+				['✊', 'fist raised power'],
+				['🫶', 'heart hands'],
+				['🧠', 'brain smart'],
+				['👀', 'eyes look watching'],
+				['🗣️', 'speaking talking'],
+				['👤', 'person silhouette'],
+				['🧑', 'person'],
+				['👶', 'baby'],
+			],
+		},
+		{
+			name: 'Hearts',
+			emojis: [
+				['❤️', 'heart love red'],
+				['🧡', 'heart orange'],
+				['💛', 'heart yellow'],
+				['💚', 'heart green'],
+				['💙', 'heart blue'],
+				['💜', 'heart purple'],
+				['🖤', 'heart black'],
+				['🤍', 'heart white'],
+				['🤎', 'heart brown'],
+				['💔', 'broken heart sad'],
+				['❣️', 'heart exclamation'],
+				['💕', 'two hearts love'],
+				['💞', 'revolving hearts'],
+				['💓', 'beating heart'],
+				['💗', 'growing heart'],
+				['💖', 'sparkling heart'],
+				['💘', 'heart arrow cupid'],
+				['💝', 'heart gift ribbon'],
+				['💯', 'hundred perfect'],
+			],
+		},
+		{
+			name: 'Animals & Nature',
+			emojis: [
+				['🐶', 'dog'],
+				['🐱', 'cat'],
+				['🐭', 'mouse'],
+				['🐹', 'hamster'],
+				['🐰', 'rabbit bunny'],
+				['🦊', 'fox'],
+				['🐻', 'bear'],
+				['🐼', 'panda'],
+				['🐨', 'koala'],
+				['🐯', 'tiger'],
+				['🦁', 'lion'],
+				['🐮', 'cow'],
+				['🐷', 'pig'],
+				['🐸', 'frog'],
+				['🐵', 'monkey'],
+				['🐔', 'chicken'],
+				['🐧', 'penguin'],
+				['🐦', 'bird'],
+				['🦅', 'eagle'],
+				['🦉', 'owl'],
+				['🦇', 'bat'],
+				['🐺', 'wolf'],
+				['🐴', 'horse'],
+				['🦄', 'unicorn'],
+				['🐝', 'bee'],
+				['🦋', 'butterfly'],
+				['🐌', 'snail'],
+				['🐞', 'ladybug'],
+				['🐢', 'turtle'],
+				['🐍', 'snake'],
+				['🐙', 'octopus'],
+				['🐠', 'fish'],
+				['🐬', 'dolphin'],
+				['🐳', 'whale'],
+				['🦈', 'shark'],
+				['🐘', 'elephant'],
+				['🌵', 'cactus plant'],
+				['🌲', 'tree'],
+				['🌸', 'flower blossom'],
+				['🌈', 'rainbow'],
+			],
+		},
+		{
+			name: 'Food & Drink',
+			emojis: [
+				['🍏', 'apple green'],
+				['🍎', 'apple red'],
+				['🍌', 'banana'],
+				['🍇', 'grapes'],
+				['🍓', 'strawberry'],
+				['🍒', 'cherries'],
+				['🍑', 'peach'],
+				['🍍', 'pineapple'],
+				['🥑', 'avocado'],
+				['🍅', 'tomato'],
+				['🌽', 'corn'],
+				['🥕', 'carrot'],
+				['🍕', 'pizza'],
+				['🍔', 'burger'],
+				['🍟', 'fries'],
+				['🌭', 'hot dog'],
+				['🍿', 'popcorn'],
+				['🥓', 'bacon'],
+				['🍳', 'egg fried'],
+				['🍜', 'noodles ramen'],
+				['🍣', 'sushi'],
+				['🍩', 'donut'],
+				['🍪', 'cookie'],
+				['🎂', 'cake birthday'],
+				['🍰', 'cake slice'],
+				['🍫', 'chocolate'],
+				['🍬', 'candy'],
+				['🍭', 'lollipop'],
+				['🍺', 'beer'],
+				['🍻', 'beers cheers'],
+				['🍷', 'wine'],
+				['🍸', 'cocktail martini'],
+				['🍹', 'tropical drink'],
+				['☕', 'coffee'],
+				['🍵', 'tea'],
+				['🍾', 'champagne bottle'],
+			],
+		},
+		{
+			name: 'Activities',
+			emojis: [
+				['⚽', 'soccer football'],
+				['🏀', 'basketball'],
+				['🏈', 'football'],
+				['⚾', 'baseball'],
+				['🎾', 'tennis'],
+				['🏐', 'volleyball'],
+				['🎱', 'pool 8ball'],
+				['🏓', 'ping pong'],
+				['🥊', 'boxing'],
+				['🎮', 'video game controller'],
+				['🎲', 'dice game'],
+				['🎯', 'dart target'],
+				['🎳', 'bowling'],
+				['🎸', 'guitar music'],
+				['🎹', 'piano music'],
+				['🎤', 'microphone sing karaoke'],
+				['🎧', 'headphones music'],
+				['🎨', 'art paint palette'],
+				['🎬', 'movie clapper film'],
+				['🏆', 'trophy win'],
+				['🥇', 'gold medal first'],
+				['🎉', 'party tada celebrate'],
+				['🎊', 'confetti party'],
+				['🎈', 'balloon party'],
+				['🎁', 'gift present'],
+				['🎆', 'fireworks'],
+				['✨', 'sparkles'],
+			],
+		},
+		{
+			name: 'Objects',
+			emojis: [
+				['💻', 'laptop computer'],
+				['🖥️', 'desktop computer'],
+				['⌨️', 'keyboard'],
+				['🖱️', 'mouse computer'],
+				['📱', 'phone mobile'],
+				['☎️', 'telephone'],
+				['💡', 'bulb idea light'],
+				['🔦', 'flashlight'],
+				['🔋', 'battery'],
+				['🔌', 'plug'],
+				['🛠️', 'tools'],
+				['🔧', 'wrench'],
+				['🔨', 'hammer'],
+				['⚙️', 'gear settings'],
+				['🔒', 'lock closed'],
+				['🔓', 'lock open'],
+				['🔑', 'key'],
+				['📌', 'pin'],
+				['📎', 'paperclip'],
+				['✂️', 'scissors'],
+				['📝', 'memo note'],
+				['📚', 'books'],
+				['📖', 'book open'],
+				['🗑️', 'trash bin delete'],
+				['💰', 'money bag'],
+				['💵', 'dollar bill money'],
+				['💳', 'credit card'],
+				['💎', 'diamond gem'],
+				['⏰', 'alarm clock time'],
+				['📷', 'camera photo'],
+				['🔔', 'bell notification'],
+				['🔇', 'mute silent'],
+			],
+		},
+		{
+			name: 'Symbols',
+			emojis: [
+				['✅', 'check yes done'],
+				['❌', 'x no cancel'],
+				['❓', 'question mark'],
+				['❗', 'exclamation mark'],
+				['⚠️', 'warning caution'],
+				['🚫', 'no entry prohibited'],
+				['🔥', 'fire hot lit'],
+				['💧', 'droplet water'],
+				['⭐', 'star'],
+				['🌟', 'glowing star'],
+				['⚡', 'lightning bolt zap'],
+				['💥', 'boom explosion'],
+				['💫', 'dizzy stars'],
+				['☀️', 'sun'],
+				['🌙', 'moon'],
+				['☁️', 'cloud'],
+				['❄️', 'snowflake cold'],
+				['🔴', 'red circle'],
+				['🟠', 'orange circle'],
+				['🟡', 'yellow circle'],
+				['🟢', 'green circle'],
+				['🔵', 'blue circle'],
+				['🟣', 'purple circle'],
+				['⚫', 'black circle'],
+				['⚪', 'white circle'],
+				['💤', 'sleep zzz'],
+				['🆗', 'ok button'],
+				['🆕', 'new button'],
+				['♻️', 'recycle'],
+				['🔞', 'age restricted'],
+			],
+		},
+	];
 
 	/** message id -> { kind, key, item } — every message/image we've ever
 	 *  rendered (channel or DM), for O(1) lookup when rendering a reply
@@ -572,6 +941,28 @@
 		return row.childElementCount ? row : null;
 	}
 
+	/** Re-renders just the reactions row under one already-rendered message,
+	 *  leaving every other row (and the scroll position) untouched. Used for
+	 *  incoming reaction events so a reaction anywhere in the thread doesn't
+	 *  cause a full re-render / scroll jump. */
+	function updateReactionsInDom(kind, key, item) {
+		if (!item.id) return;
+		const row = el.messages.querySelector(
+			`[data-msg-id="${CSS.escape(item.id)}"]`,
+		);
+		if (!row) return;
+		const body = row.querySelector('.msg-body');
+		if (!body) return;
+		const existing = body.querySelector('.msg-reactions');
+		const fresh = buildReactionsRow(item, kind, key);
+		if (existing) {
+			if (fresh) existing.replaceWith(fresh);
+			else existing.remove();
+		} else if (fresh) {
+			body.appendChild(fresh);
+		}
+	}
+
 	function sendReaction(kind, key, messageId, emoji) {
 		if (!connected || !loggedInUser || !messageId) return;
 		if (kind === 'dm') {
@@ -602,6 +993,113 @@
 			if (menu) menu.style.display = '';
 			wrap.querySelector('.emoji-picker')?.classList.remove('open');
 		});
+		closeFullEmojiPicker();
+	}
+
+	// The full emoji picker floats above everything (appended to <body>,
+	// positioned by coordinates) rather than living inside the message row,
+	// so it isn't clipped by .messages' overflow-y:auto and can be as tall
+	// as it needs regardless of where in the thread the message sits.
+	let fullEmojiPickerEl = null;
+
+	function closeFullEmojiPicker() {
+		if (fullEmojiPickerEl) {
+			fullEmojiPickerEl.remove();
+			fullEmojiPickerEl = null;
+		}
+	}
+
+	/** Opens the full categorized/searchable emoji chooser, anchored under
+	 *  the position given by `anchorRect` (a DOMRect-like {top,bottom,right}
+	 *  captured *before* the quick picker was closed), for reacting to
+	 *  `item`. */
+	function openFullEmojiPicker(anchorRect, kind, key, item) {
+		closeAllMsgMenus();
+
+		const panel = document.createElement('div');
+		panel.className = 'full-emoji-picker';
+		panel.addEventListener('click', (e) => e.stopPropagation());
+
+		const searchWrap = document.createElement('div');
+		searchWrap.className = 'full-emoji-search';
+		const search = document.createElement('input');
+		search.type = 'text';
+		search.placeholder = 'Search emoji…';
+		searchWrap.appendChild(search);
+		panel.appendChild(searchWrap);
+
+		const body = document.createElement('div');
+		body.className = 'full-emoji-body';
+		panel.appendChild(body);
+
+		function pick(emoji) {
+			sendReaction(kind, key, item.id, emoji);
+			closeFullEmojiPicker();
+		}
+
+		function renderList(filter) {
+			body.innerHTML = '';
+			const q = filter.trim().toLowerCase();
+			let any = false;
+			for (const cat of EMOJI_CATEGORIES) {
+				const matches = q
+					? cat.emojis.filter(
+							([e, kw]) =>
+								kw.includes(q) ||
+								cat.name.toLowerCase().includes(q),
+						)
+					: cat.emojis;
+				if (matches.length === 0) continue;
+				any = true;
+				const header = document.createElement('div');
+				header.className = 'full-emoji-cat-label';
+				header.textContent = cat.name;
+				body.appendChild(header);
+				const grid = document.createElement('div');
+				grid.className = 'full-emoji-grid';
+				for (const [emoji] of matches) {
+					const eBtn = document.createElement('button');
+					eBtn.type = 'button';
+					eBtn.textContent = emoji;
+					eBtn.addEventListener('click', () => pick(emoji));
+					grid.appendChild(eBtn);
+				}
+				body.appendChild(grid);
+			}
+			if (!any) {
+				const empty = document.createElement('div');
+				empty.className = 'full-emoji-empty';
+				empty.textContent = 'No emoji found';
+				body.appendChild(empty);
+			}
+		}
+
+		search.addEventListener('input', () => renderList(search.value));
+		search.addEventListener('click', (e) => e.stopPropagation());
+		search.addEventListener('keydown', (e) => {
+			if (e.key === 'Escape') closeFullEmojiPicker();
+			e.stopPropagation();
+		});
+
+		renderList('');
+		document.body.appendChild(panel);
+		fullEmojiPickerEl = panel;
+
+		// Position under the anchor button, clamped to stay on-screen.
+		const rect = anchorRect;
+		const pw = panel.offsetWidth || 260;
+		const ph = panel.offsetHeight || 320;
+		let left = rect.right - pw;
+		let top = rect.bottom + 4;
+		left = Math.max(8, Math.min(left, window.innerWidth - pw - 8));
+		if (top + ph > window.innerHeight - 8) {
+			top = rect.top - ph - 4;
+		}
+		top = Math.max(8, top);
+		panel.style.left = `${left}px`;
+		panel.style.top = `${top}px`;
+
+		search.focus();
 	}
 
 	/** Builds the hover "⋯" button on a message row, with its Reply/React
@@ -633,6 +1131,20 @@
 			});
 			picker.appendChild(eBtn);
 		}
+		const moreBtn = document.createElement('button');
+		moreBtn.type = 'button';
+		moreBtn.className = 'emoji-picker-more';
+		moreBtn.textContent = '+';
+		moreBtn.setAttribute('aria-label', 'More emoji');
+		moreBtn.addEventListener('click', (e) => {
+			e.stopPropagation();
+			// Capture position before closing the quick picker — closing it
+			// hides moreBtn via CSS, which would zero out its rect if read
+			// afterward.
+			const rect = moreBtn.getBoundingClientRect();
+			openFullEmojiPicker(rect, kind, key, item);
+		});
+		picker.appendChild(moreBtn);
 
 		const replyBtn = document.createElement('button');
 		replyBtn.type = 'button';
@@ -1334,7 +1846,13 @@
 					conv.kind === entry.kind &&
 					conv.key === entry.key
 				) {
-					renderMessages();
+					// Patch just this message's reactions row in place rather
+					// than calling renderMessages(): a full re-render tears
+					// down and rebuilds every row in the thread, which resets
+					// scroll position — very noticeable (and annoying) when
+					// you're scrolled up reading history and someone reacts
+					// to something.
+					updateReactionsInDom(entry.kind, entry.key, entry.item);
 				}
 				break;
 			}
