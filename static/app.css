@@ -485,6 +485,7 @@ section.chat {
 	gap: 0.65rem;
 	padding: 0.32rem 0;
 	align-items: flex-start;
+	position: relative;
 }
 .msg-row.grouped {
 	padding-top: 0.04rem;
@@ -539,6 +540,267 @@ section.chat {
 	color: #d9d7d2;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+}
+
+/* ---- hover "..." action menu on each message ---- */
+.msg-actions {
+	position: absolute;
+	top: -0.3rem;
+	right: 0.2rem;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 0.1s ease;
+	z-index: 3;
+}
+.msg-row:hover .msg-actions,
+.msg-actions.open {
+	opacity: 1;
+	pointer-events: auto;
+}
+.msg-actions-btn {
+	width: 24px;
+	height: 24px;
+	border-radius: 4px;
+	border: 1px solid var(--line);
+	background: var(--panel);
+	color: var(--text-dim);
+	font-size: 0.8rem;
+	line-height: 1;
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.msg-actions-btn:hover {
+	color: var(--text);
+	border-color: #3a3a3f;
+}
+.msg-actions-menu {
+	position: absolute;
+	top: 100%;
+	right: 0;
+	margin-top: 0.25rem;
+	background: var(--panel-raised);
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	min-width: 140px;
+	padding: 0.3rem;
+	display: none;
+	flex-direction: column;
+	gap: 0.1rem;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+.msg-actions.open .msg-actions-menu {
+	display: flex;
+}
+.msg-actions-menu button {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	background: none;
+	border: none;
+	color: var(--text);
+	font-family: var(--mono);
+	font-size: 0.78rem;
+	padding: 0.4rem 0.5rem;
+	border-radius: 4px;
+	cursor: pointer;
+	text-align: left;
+}
+.msg-actions-menu button:hover {
+	background: var(--panel);
+}
+
+/* ---- emoji reaction picker popover ---- */
+.emoji-picker {
+	position: absolute;
+	top: 100%;
+	right: 0;
+	margin-top: 0.25rem;
+	background: var(--panel-raised);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 0.4rem;
+	display: none;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 0.15rem;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+	z-index: 4;
+}
+.msg-actions.open .emoji-picker.open {
+	display: grid;
+}
+.emoji-picker button {
+	background: none;
+	border: none;
+	font-size: 1.15rem;
+	line-height: 1;
+	padding: 0.35rem;
+	border-radius: 4px;
+	cursor: pointer;
+}
+.emoji-picker button:hover {
+	background: var(--panel);
+}
+
+/* ---- quoted reply block above a message's text ---- */
+.msg-reply-quote {
+	display: flex;
+	flex-direction: column;
+	gap: 0.05rem;
+	border-left: 2px solid var(--red-dim);
+	padding: 0.15rem 0.55rem;
+	margin-bottom: 0.3rem;
+	cursor: pointer;
+	max-width: 480px;
+}
+.msg-reply-quote:hover {
+	border-left-color: var(--red);
+}
+.msg-reply-quote-author {
+	font-size: 0.68rem;
+	font-weight: 700;
+	color: var(--text-dim);
+}
+.msg-reply-quote-text {
+	font-size: 0.76rem;
+	color: var(--text-faint);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* ---- reactions row under a message ---- */
+.msg-reactions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.3rem;
+	margin-top: 0.35rem;
+}
+.reaction-pill {
+	display: flex;
+	align-items: center;
+	gap: 0.3rem;
+	background: var(--panel-raised);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	padding: 0.12rem 0.5rem;
+	font-size: 0.74rem;
+	color: var(--text-dim);
+	cursor: pointer;
+	line-height: 1.5;
+}
+.reaction-pill:hover {
+	border-color: #3a3a3f;
+}
+.reaction-pill.mine {
+	border-color: var(--red-dim);
+	background: rgba(208, 52, 43, 0.12);
+	color: var(--text);
+}
+
+/* ---- typing indicator, above the composer ---- */
+.typing-indicator {
+	min-height: 1.1rem;
+	padding: 0 1.1rem;
+	font-size: 0.72rem;
+	color: var(--text-faint);
+	font-style: italic;
+	display: flex;
+	align-items: center;
+	gap: 0.35rem;
+}
+.typing-indicator:empty {
+	padding: 0;
+}
+.typing-indicator .typing-dots {
+	display: inline-flex;
+	gap: 2px;
+}
+.typing-indicator .typing-dots span {
+	width: 3px;
+	height: 3px;
+	border-radius: 50%;
+	background: var(--text-faint);
+	animation: typing-bounce 1.2s infinite ease-in-out;
+}
+.typing-indicator .typing-dots span:nth-child(2) {
+	animation-delay: 0.15s;
+}
+.typing-indicator .typing-dots span:nth-child(3) {
+	animation-delay: 0.3s;
+}
+@keyframes typing-bounce {
+	0%,
+	60%,
+	100% {
+		transform: translateY(0);
+		opacity: 0.5;
+	}
+	30% {
+		transform: translateY(-2px);
+		opacity: 1;
+	}
+}
+
+/* ---- "replying to ..." bar above the composer input ---- */
+.reply-preview {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.6rem;
+	background: var(--panel-raised);
+	border: 1px solid var(--line);
+	border-bottom: none;
+	border-radius: 6px 6px 0 0;
+	padding: 0.4rem 0.6rem;
+	margin-bottom: -1px;
+}
+.reply-preview-body {
+	display: flex;
+	flex-direction: column;
+	gap: 0.05rem;
+	min-width: 0;
+}
+.reply-preview-label {
+	font-size: 0.68rem;
+	color: var(--text-dim);
+}
+.reply-preview-label b {
+	color: var(--red);
+}
+.reply-preview-text {
+	font-size: 0.76rem;
+	color: var(--text-faint);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.reply-preview-cancel {
+	flex: none;
+	width: 22px;
+	height: 22px;
+	border-radius: 4px;
+	border: 1px solid var(--line);
+	background: var(--panel);
+	color: var(--text-dim);
+	cursor: pointer;
+	font-size: 0.7rem;
+}
+.reply-preview-cancel:hover {
+	color: var(--text);
+}
+
+.flash-highlight {
+	animation: flash-highlight-anim 0.9s ease;
+}
+@keyframes flash-highlight-anim {
+	0% {
+		background: rgba(208, 52, 43, 0.18);
+	}
+	100% {
+		background: transparent;
+	}
 }
 
 .sys-row {

@@ -118,6 +118,12 @@ struct AppState {
     dm_history: HashMap<(String, String), Vec<DmHistoryItem>>,
     /// Where per-pair DM conversation logs are persisted.
     dm_history_dir: PathBuf,
+    /// Reactions on any message (channel or DM), keyed by message id, then
+    /// emoji, then the set of usernames who reacted with it. Deliberately
+    /// in-memory only, not persisted to disk — reactions are treated as
+    /// ephemeral flair rather than part of the durable record, so they
+    /// reset on a server restart even for messages loaded from history.
+    reactions: HashMap<String, HashMap<String, HashSet<String>>>,
 }
 
 #[derive(Deserialize)]
@@ -175,12 +181,16 @@ struct ChannelConfig {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum HistoryItem {
     Message {
+        id: String,
         user: String,
         display_name: String,
         text: String,
         at: u64,
+        #[serde(default)]
+        reply_to: Option<String>,
     },
     Image {
+        id: String,
         user: String,
         display_name: String,
         filename: String,
@@ -198,12 +208,16 @@ enum HistoryItem {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum DmHistoryItem {
     Message {
+        id: String,
         from: String,
         to: String,
         text: String,
         at: u64,
+        #[serde(default)]
+        reply_to: Option<String>,
     },
     Image {
+        id: String,
         from: String,
         to: String,
         filename: String,
@@ -234,6 +248,9 @@ enum ClientMessage {
     Message {
         channel: String,
         text: String,
+        /// Id of the message this is quoting/replying to, if any.
+        #[serde(default)]
+        reply_to: Option<String>,
     },
     /// Opens a DM conversation with `with` — the server replies with
     /// DmHistory. Mirrors Join, but for a 1:1 conversation instead of a
@@ -245,6 +262,8 @@ enum ClientMessage {
     Dm {
         to: String,
         text: String,
+        #[serde(default)]
+        reply_to: Option<String>,
     },
     UploadStart {
         upload_id: String,
@@ -267,6 +286,29 @@ enum ClientMessage {
     },
     UploadCancel {
         upload_id: String,
+    },
+    /// Sent while actively typing in a channel's composer. Fire-and-forget,
+    /// throttled client-side — the server just relays it on, it keeps no
+    /// state about who's "currently typing".
+    TypingChannel {
+        channel: String,
+    },
+    /// Same idea as TypingChannel, for a DM conversation.
+    TypingDm {
+        to: String,
+    },
+    /// Toggles the caller's reaction with `emoji` on `message_id` in a
+    /// channel — reacting again with the same emoji removes it.
+    ReactChannel {
+        channel: String,
+        message_id: String,
+        emoji: String,
+    },
+    /// Same idea as ReactChannel, for a message in a DM conversation.
+    ReactDm {
+        with: String,
+        message_id: String,
+        emoji: String,
     },
     Logout,
 }
@@ -318,13 +360,17 @@ enum ServerMessage {
         channel: String,
     },
     Message {
+        id: String,
         channel: String,
         user: String,
         display_name: String,
         text: String,
         at: u64,
+        #[serde(default)]
+        reply_to: Option<String>,
     },
     Image {
+        id: String,
         channel: String,
         user: String,
         display_name: String,
@@ -337,14 +383,18 @@ enum ServerMessage {
     /// Always persisted regardless of who's currently connected — see
     /// DmHistoryItem.
     Dm {
+        id: String,
         from: String,
         from_display_name: String,
         to: String,
         text: String,
         at: u64,
+        #[serde(default)]
+        reply_to: Option<String>,
     },
     /// An image/file sent in a DM, delivered the same way as Dm above.
     DmImage {
+        id: String,
         from: String,
         from_display_name: String,
         to: String,
@@ -384,6 +434,26 @@ enum ServerMessage {
         from_user: String,
         from_display_name: String,
         text: String,
+    },
+    /// Someone is typing. `channel` is Some for a channel, None for a DM
+    /// (in which case this was sent only to the DM partner, so there's no
+    /// ambiguity about which thread it belongs to). Purely transient — the
+    /// client is expected to auto-expire it a few seconds after the last
+    /// one for a given user/thread.
+    Typing {
+        channel: Option<String>,
+        user: String,
+        display_name: String,
+    },
+    /// A reaction was added or removed on a message. `added` distinguishes
+    /// the two so the client can toggle its local tally without needing to
+    /// re-fetch anything.
+    Reaction {
+        message_id: String,
+        emoji: String,
+        user: String,
+        display_name: String,
+        added: bool,
     },
 }
 
@@ -557,6 +627,7 @@ async fn run_server(bind: String, dir: PathBuf) -> Result<()> {
         history_dir,
         dm_history: HashMap::new(),
         dm_history_dir,
+        reactions: HashMap::new(),
     }));
 
     let app = Router::new()
@@ -671,6 +742,7 @@ async fn run_client(
                 let chat = ClientMessage::Message {
                     channel: active_channel.clone(),
                     text: line.to_string(),
+                    reply_to: None,
                 };
                 write.send(WsMessage::Text(serde_json::to_string(&chat)?)).await?;
             }
@@ -846,6 +918,27 @@ fn print_server_message(message: ServerMessage) {
             println!(
                 "*** [{}] PING from {}: {}",
                 channel, from_display_name, text
+            );
+        }
+        ServerMessage::Typing {
+            channel,
+            display_name,
+            ..
+        } => match channel {
+            Some(channel) => println!("*** {} is typing in {}...", display_name, channel),
+            None => println!("*** {} is typing...", display_name),
+        },
+        ServerMessage::Reaction {
+            emoji,
+            display_name,
+            added,
+            ..
+        } => {
+            println!(
+                "*** {} {} {}",
+                display_name,
+                if added { "reacted" } else { "removed reaction" },
+                emoji
             );
         }
     }
@@ -1386,7 +1479,11 @@ async fn process_client_message(
                 },
             );
         }
-        ClientMessage::Message { channel, text } => {
+        ClientMessage::Message {
+            channel,
+            text,
+            reply_to,
+        } => {
             let user = user_name.as_ref().context("not logged in")?.clone();
             let mut state = state.lock().unwrap();
             let joined = state
@@ -1413,16 +1510,19 @@ async fn process_client_message(
             let display_name = display_name_of(&state, &user);
             let channel_name = channel.clone();
             let at = now_millis();
+            let msg_id = uuid::Uuid::new_v4().to_string();
 
             if state.persistent_channels.contains(&channel_name) {
                 append_history(
                     &mut state,
                     &channel_name,
                     HistoryItem::Message {
+                        id: msg_id.clone(),
                         user: user.clone(),
                         display_name: display_name.clone(),
                         text: text.clone(),
                         at,
+                        reply_to: reply_to.clone(),
                     },
                 );
             }
@@ -1431,11 +1531,13 @@ async fn process_client_message(
                 &state,
                 &channel_name,
                 &ServerMessage::Message {
+                    id: msg_id,
                     channel: channel_name.clone(),
                     user,
                     display_name,
                     text,
                     at,
+                    reply_to,
                 },
             );
         }
@@ -1465,7 +1567,7 @@ async fn process_client_message(
             let items = load_dm_history(&mut state, &user, &with);
             send_to(id, &state, ServerMessage::DmHistory { with, items });
         }
-        ClientMessage::Dm { to, text } => {
+        ClientMessage::Dm { to, text, reply_to } => {
             let user = user_name.as_ref().context("not logged in")?.clone();
             let mut state = state.lock().unwrap();
             if to == user {
@@ -1495,24 +1597,29 @@ async fn process_client_message(
 
             let from_display_name = display_name_of(&state, &user);
             let at = now_millis();
+            let msg_id = uuid::Uuid::new_v4().to_string();
             append_dm_history(
                 &mut state,
                 &user,
                 &to,
                 DmHistoryItem::Message {
+                    id: msg_id.clone(),
                     from: user.clone(),
                     to: to.clone(),
                     text: text.clone(),
                     at,
+                    reply_to: reply_to.clone(),
                 },
             );
 
             let dm = ServerMessage::Dm {
+                id: msg_id,
                 from: user.clone(),
                 from_display_name,
                 to: to.clone(),
                 text,
                 at,
+                reply_to,
             };
             // Deliver to the recipient's connection(s), if they're online,
             // and echo back to the sender's own — that's how it shows up
@@ -1681,6 +1788,7 @@ async fn process_client_message(
             let mut state = state.lock().unwrap();
             let image_path = format!("/images/{}/{}", upload.user, upload.filename);
             let at = now_millis();
+            let msg_id = uuid::Uuid::new_v4().to_string();
 
             match upload.target {
                 UploadTarget::Channel(channel) => {
@@ -1689,6 +1797,7 @@ async fn process_client_message(
                             &mut state,
                             &channel,
                             HistoryItem::Image {
+                                id: msg_id.clone(),
                                 user: upload.user.clone(),
                                 display_name: upload.display_name.clone(),
                                 filename: upload.filename.clone(),
@@ -1702,6 +1811,7 @@ async fn process_client_message(
                         &state,
                         &channel,
                         &ServerMessage::Image {
+                            id: msg_id,
                             channel: channel.clone(),
                             user: upload.user.clone(),
                             display_name: upload.display_name.clone(),
@@ -1717,6 +1827,7 @@ async fn process_client_message(
                         &upload.user,
                         &to,
                         DmHistoryItem::Image {
+                            id: msg_id.clone(),
                             from: upload.user.clone(),
                             to: to.clone(),
                             filename: upload.filename.clone(),
@@ -1726,6 +1837,7 @@ async fn process_client_message(
                     );
 
                     let dm_image = ServerMessage::DmImage {
+                        id: msg_id,
                         from: upload.user.clone(),
                         from_display_name: upload.display_name.clone(),
                         to: to.clone(),
@@ -1752,6 +1864,102 @@ async fn process_client_message(
                     drop(upload.file);
                     let _ = tokio::fs::remove_file(&upload.path).await;
                 }
+            }
+        }
+        ClientMessage::TypingChannel { channel } => {
+            let user = user_name.as_ref().context("not logged in")?.clone();
+            let state = state.lock().unwrap();
+            let joined = state
+                .channels
+                .get(&channel)
+                .map(|users| users.contains(&user))
+                .unwrap_or(false);
+            if !joined {
+                return Ok(());
+            }
+            let display_name = display_name_of(&state, &user);
+            broadcast(
+                &state,
+                &channel,
+                &ServerMessage::Typing {
+                    channel: Some(channel.clone()),
+                    user,
+                    display_name,
+                },
+            );
+        }
+        ClientMessage::TypingDm { to } => {
+            let user = user_name.as_ref().context("not logged in")?.clone();
+            let state = state.lock().unwrap();
+            if to == user || !state.users.contains_key(&to) {
+                return Ok(());
+            }
+            let display_name = display_name_of(&state, &user);
+            for conn_id in connections_for_user(&state, &to) {
+                send_to(
+                    &conn_id,
+                    &state,
+                    ServerMessage::Typing {
+                        channel: None,
+                        user: user.clone(),
+                        display_name: display_name.clone(),
+                    },
+                );
+            }
+        }
+        ClientMessage::ReactChannel {
+            channel,
+            message_id,
+            emoji,
+        } => {
+            let user = user_name.as_ref().context("not logged in")?.clone();
+            let mut state = state.lock().unwrap();
+            let joined = state
+                .channels
+                .get(&channel)
+                .map(|users| users.contains(&user))
+                .unwrap_or(false);
+            if !joined {
+                return Ok(());
+            }
+            let display_name = display_name_of(&state, &user);
+            let added = toggle_reaction(&mut state, &message_id, &emoji, &user);
+            broadcast(
+                &state,
+                &channel,
+                &ServerMessage::Reaction {
+                    message_id,
+                    emoji,
+                    user,
+                    display_name,
+                    added,
+                },
+            );
+        }
+        ClientMessage::ReactDm {
+            with,
+            message_id,
+            emoji,
+        } => {
+            let user = user_name.as_ref().context("not logged in")?.clone();
+            let mut state = state.lock().unwrap();
+            if with == user || !state.users.contains_key(&with) {
+                return Ok(());
+            }
+            let display_name = display_name_of(&state, &user);
+            let added = toggle_reaction(&mut state, &message_id, &emoji, &user);
+            let reaction = ServerMessage::Reaction {
+                message_id,
+                emoji,
+                user: user.clone(),
+                display_name,
+                added,
+            };
+            for conn_id in connections_for_user(&state, &with) {
+                send_to(&conn_id, &state, reaction.clone());
+            }
+            for conn_id in connections_for_user(&state, &user) {
+                send_to(&conn_id, &state, reaction.clone());
             }
         }
         ClientMessage::Logout => {
@@ -1783,6 +1991,27 @@ fn display_name_of(state: &AppState, user: &str) -> String {
         .get(user)
         .map(|record| record.display_name.clone())
         .unwrap_or_else(|| user.to_string())
+}
+
+/// Toggles `user`'s reaction with `emoji` on `message_id`: adds it if they
+/// hadn't reacted with that emoji yet, removes it if they had. Returns
+/// whether it ended up added (true) or removed (false), so the caller can
+/// tell clients which way to update their tally.
+fn toggle_reaction(state: &mut AppState, message_id: &str, emoji: &str, user: &str) -> bool {
+    let emojis = state.reactions.entry(message_id.to_string()).or_default();
+    let users = emojis.entry(emoji.to_string()).or_default();
+    if users.remove(user) {
+        if users.is_empty() {
+            emojis.remove(emoji);
+        }
+        if emojis.is_empty() {
+            state.reactions.remove(message_id);
+        }
+        false
+    } else {
+        users.insert(user.to_string());
+        true
+    }
 }
 
 /// Current time as milliseconds since the Unix epoch — used to timestamp

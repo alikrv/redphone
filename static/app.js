@@ -81,7 +81,40 @@
 		uploadProgressCancel: document.getElementById('uploadProgressCancel'),
 		notifToggle: document.getElementById('notifToggle'),
 		notifToggleRow: document.getElementById('notifToggleRow'),
+		typingIndicator: document.getElementById('typingIndicator'),
+		replyPreview: document.getElementById('replyPreview'),
+		replyPreviewAuthor: document.getElementById('replyPreviewAuthor'),
+		replyPreviewText: document.getElementById('replyPreviewText'),
+		replyPreviewCancel: document.getElementById('replyPreviewCancel'),
 	};
+
+	// A curated set of standard platform emoji for the reaction picker —
+	// rendered by the OS/browser emoji font, not custom images.
+	const EMOJI_CHOICES = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🎉', '👀'];
+
+	/** message id -> { kind, key, item } — every message/image we've ever
+	 *  rendered (channel or DM), for O(1) lookup when rendering a reply
+	 *  quote or applying an incoming reaction. sys/ping items have no id
+	 *  and are never registered here. */
+	const messagesById = new Map();
+
+	/** The message currently queued to be quoted by the next thing typed
+	 *  into the composer — { id, kind, key, authorLabel, previewText } or
+	 *  null. Set by "Reply" in a message's action menu, cleared on send or
+	 *  via the ✕ in the reply-preview bar. */
+	let replyDraft = null;
+
+	/** conversation key ("channel:#name" or "dm:username") -> Map(username
+	 *  -> { displayName, timer }) of who's currently typing there. Purely
+	 *  client-side bookkeeping — the server doesn't track "typing" state,
+	 *  it just relays each typing event on, and we expire entries locally
+	 *  a few seconds after the last one for that user. */
+	const typingState = new Map();
+	let lastTypingSentAt = 0;
+
+	function convKey(kind, key) {
+		return `${kind}:${key}`;
+	}
 
 	function initials(name) {
 		return (name || '?').trim().slice(0, 2).toUpperCase();
@@ -396,6 +429,7 @@
 		renderDmList();
 		renderMessages();
 		updateComposerState();
+		renderTypingIndicator();
 		// Membership (receiving messages) already happened silently at login.
 		// The "X joined #channel" system message only fires the first time the
 		// user actually clicks into a channel, not on the automatic first
@@ -417,6 +451,7 @@
 		renderDmList();
 		renderMessages();
 		updateComposerState();
+		renderTypingIndicator();
 		// Like enteredChannels/join above: history is only requested the
 		// first time this conversation is opened this session, otherwise
 		// re-opening it would re-prepend the same backlog on top of itself.
@@ -477,6 +512,164 @@
 		if (/\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(name)) return 'image';
 		if (/\.(mp4|webm|ogg|mov|m4v|avi|mkv)$/i.test(name)) return 'video';
 		return 'file';
+	}
+
+	function buildReplyQuote(item) {
+		if (!item.replyTo) return null;
+		const original = messagesById.get(item.replyTo);
+		const quote = document.createElement('div');
+		quote.className = 'msg-reply-quote';
+		const author = document.createElement('div');
+		author.className = 'msg-reply-quote-author';
+		const text = document.createElement('div');
+		text.className = 'msg-reply-quote-text';
+		if (original) {
+			author.textContent =
+				original.item.displayName || original.item.user;
+			text.textContent = previewTextFor(original.item);
+			quote.addEventListener('click', () => {
+				const target = el.messages.querySelector(
+					`[data-msg-id="${CSS.escape(original.item.id)}"]`,
+				);
+				if (target) {
+					target.scrollIntoView({
+						block: 'center',
+						behavior: 'smooth',
+					});
+					target.classList.add('flash-highlight');
+					setTimeout(
+						() => target.classList.remove('flash-highlight'),
+						900,
+					);
+				}
+			});
+		} else {
+			author.textContent = 'Original message';
+			text.textContent = 'Not available';
+		}
+		quote.appendChild(author);
+		quote.appendChild(text);
+		return quote;
+	}
+
+	function buildReactionsRow(item, kind, key) {
+		const reactions = item.reactions;
+		if (!reactions || Object.keys(reactions).length === 0) return null;
+		const row = document.createElement('div');
+		row.className = 'msg-reactions';
+		for (const [emoji, users] of Object.entries(reactions)) {
+			if (!users || users.size === 0) continue;
+			const pill = document.createElement('button');
+			pill.type = 'button';
+			pill.className =
+				'reaction-pill' + (users.has(loggedInUser) ? ' mine' : '');
+			pill.innerHTML = `<span>${emoji}</span><span>${users.size}</span>`;
+			pill.addEventListener('click', () =>
+				sendReaction(kind, key, item.id, emoji),
+			);
+			row.appendChild(pill);
+		}
+		return row.childElementCount ? row : null;
+	}
+
+	function sendReaction(kind, key, messageId, emoji) {
+		if (!connected || !loggedInUser || !messageId) return;
+		if (kind === 'dm') {
+			ws.send(
+				JSON.stringify({
+					type: 'react_dm',
+					with: key,
+					message_id: messageId,
+					emoji,
+				}),
+			);
+		} else {
+			ws.send(
+				JSON.stringify({
+					type: 'react_channel',
+					channel: key,
+					message_id: messageId,
+					emoji,
+				}),
+			);
+		}
+	}
+
+	function closeAllMsgMenus() {
+		document.querySelectorAll('.msg-actions.open').forEach((wrap) => {
+			wrap.classList.remove('open');
+			const menu = wrap.querySelector('.msg-actions-menu');
+			if (menu) menu.style.display = '';
+			wrap.querySelector('.emoji-picker')?.classList.remove('open');
+		});
+	}
+
+	/** Builds the hover "⋯" button on a message row, with its Reply/React
+	 *  dropdown and emoji picker. Only ever attached to items that have a
+	 *  server-assigned id (i.e. not sys/ping lines). */
+	function buildMsgActions(kind, key, item) {
+		const wrap = document.createElement('div');
+		wrap.className = 'msg-actions';
+
+		const btn = document.createElement('button');
+		btn.type = 'button';
+		btn.className = 'msg-actions-btn';
+		btn.textContent = '⋯';
+		btn.setAttribute('aria-label', 'Message actions');
+
+		const menu = document.createElement('div');
+		menu.className = 'msg-actions-menu';
+
+		const picker = document.createElement('div');
+		picker.className = 'emoji-picker';
+		for (const emoji of EMOJI_CHOICES) {
+			const eBtn = document.createElement('button');
+			eBtn.type = 'button';
+			eBtn.textContent = emoji;
+			eBtn.addEventListener('click', (e) => {
+				e.stopPropagation();
+				sendReaction(kind, key, item.id, emoji);
+				closeAllMsgMenus();
+			});
+			picker.appendChild(eBtn);
+		}
+
+		const replyBtn = document.createElement('button');
+		replyBtn.type = 'button';
+		replyBtn.innerHTML = '<span>↩</span><span>Reply</span>';
+		replyBtn.addEventListener('click', (e) => {
+			e.stopPropagation();
+			setReplyDraft(kind, key, item);
+			closeAllMsgMenus();
+		});
+
+		const reactBtn = document.createElement('button');
+		reactBtn.type = 'button';
+		reactBtn.innerHTML = '<span>🙂</span><span>React</span>';
+		reactBtn.addEventListener('click', (e) => {
+			e.stopPropagation();
+			menu.style.display = 'none';
+			picker.classList.add('open');
+		});
+
+		menu.appendChild(replyBtn);
+		menu.appendChild(reactBtn);
+
+		btn.addEventListener('click', (e) => {
+			e.stopPropagation();
+			const wasOpen = wrap.classList.contains('open');
+			closeAllMsgMenus();
+			if (!wasOpen) {
+				wrap.classList.add('open');
+				menu.style.display = 'flex';
+				picker.classList.remove('open');
+			}
+		});
+
+		wrap.appendChild(btn);
+		wrap.appendChild(menu);
+		wrap.appendChild(picker);
+		return wrap;
 	}
 
 	function renderMessages() {
@@ -552,6 +745,7 @@
 				'msg-row' +
 				(grouped ? ' grouped' : '') +
 				(item.user === loggedInUser ? ' mine' : '');
+			if (item.id) row.dataset.msgId = item.id;
 
 			const avatar = document.createElement('div');
 			avatar.className = 'msg-avatar';
@@ -566,6 +760,8 @@
 				meta.innerHTML = `<span class="msg-author">${escapeHtml(item.displayName || item.user)}</span><span class="msg-time">${fmtTime(item.time)}</span>`;
 				body.appendChild(meta);
 			}
+			const replyQuote = buildReplyQuote(item);
+			if (replyQuote) body.appendChild(replyQuote);
 			if (item.kind === 'file') {
 				const media = document.createElement('div');
 				media.className = 'msg-attachment-media';
@@ -637,16 +833,31 @@
 				text.textContent = item.text;
 				body.appendChild(text);
 			}
+			const reactionsRow = buildReactionsRow(item, conv.kind, conv.key);
+			if (reactionsRow) body.appendChild(reactionsRow);
 			row.appendChild(body);
+			if (item.id) {
+				row.appendChild(buildMsgActions(conv.kind, conv.key, item));
+			}
 			el.messages.appendChild(row);
 		}
 		el.messages.scrollTop = el.messages.scrollHeight;
+	}
+
+	/** Indexes a message/image item by its server-assigned id, if it has
+	 *  one (sys/ping items don't), so replies and reactions can look it up
+	 *  later regardless of which conversation it lives in. */
+	function registerMessage(kind, key, item) {
+		if (item.id) {
+			messagesById.set(item.id, { kind, key, item });
+		}
 	}
 
 	/** Pushes a message/sys-line into a specific conversation (channel or
 	 *  DM) — the one place that decides "is this on screen right now, or
 	 *  does it just bump an unread badge". */
 	function pushToConversation(kind, key, item) {
+		registerMessage(kind, key, item);
 		const data = kind === 'dm' ? ensureDm(key) : ensureChannel(key);
 		data.messages.push(item);
 		const isActive =
@@ -673,6 +884,99 @@
 			time: new Date(),
 		});
 	}
+
+	// ---- typing indicator ----
+	const TYPING_EXPIRY_MS = 3000;
+
+	/** Records that `user` is typing in conversation (kind, key), refreshing
+	 *  their expiry timer, and re-renders the indicator if that conversation
+	 *  is the one currently on screen. */
+	function noteTyping(kind, key, user, displayName) {
+		const ck = convKey(kind, key);
+		let users = typingState.get(ck);
+		if (!users) {
+			users = new Map();
+			typingState.set(ck, users);
+		}
+		const existing = users.get(user);
+		if (existing) clearTimeout(existing.timer);
+		const timer = setTimeout(
+			() => clearTyping(kind, key, user),
+			TYPING_EXPIRY_MS,
+		);
+		users.set(user, { displayName, timer });
+		renderTypingIndicatorIfActive(kind, key);
+	}
+
+	/** Removes `user` from a conversation's typing set — called when their
+	 *  expiry timer fires, or immediately once a real message from them
+	 *  arrives (no point showing "typing..." right under their message). */
+	function clearTyping(kind, key, user) {
+		const ck = convKey(kind, key);
+		const users = typingState.get(ck);
+		if (!users || !users.has(user)) return;
+		clearTimeout(users.get(user).timer);
+		users.delete(user);
+		if (users.size === 0) typingState.delete(ck);
+		renderTypingIndicatorIfActive(kind, key);
+	}
+
+	function renderTypingIndicatorIfActive(kind, key) {
+		const conv = activeConversation();
+		if (conv && conv.kind === kind && conv.key === key) {
+			renderTypingIndicator();
+		}
+	}
+
+	function renderTypingIndicator() {
+		const conv = activeConversation();
+		if (!conv) {
+			el.typingIndicator.innerHTML = '';
+			return;
+		}
+		const users = typingState.get(convKey(conv.kind, conv.key));
+		if (!users || users.size === 0) {
+			el.typingIndicator.innerHTML = '';
+			return;
+		}
+		const names = [...users.values()].map((v) => v.displayName);
+		let label;
+		if (names.length === 1) {
+			label = `${escapeHtml(names[0])} is typing`;
+		} else if (names.length === 2) {
+			label = `${escapeHtml(names[0])} and ${escapeHtml(names[1])} are typing`;
+		} else {
+			label = `${names.length} people are typing`;
+		}
+		el.typingIndicator.innerHTML = `<span>${label}</span><span class="typing-dots"><span></span><span></span><span></span></span>`;
+	}
+
+	// ---- reply draft ----
+	function previewTextFor(item) {
+		if (item.kind === 'file') return `📎 ${item.filename || 'attachment'}`;
+		return (item.text || '').slice(0, 140);
+	}
+
+	function setReplyDraft(kind, key, item) {
+		replyDraft = {
+			id: item.id,
+			kind,
+			key,
+			authorLabel: item.displayName || item.user,
+			previewText: previewTextFor(item),
+		};
+		el.replyPreviewAuthor.textContent = replyDraft.authorLabel;
+		el.replyPreviewText.textContent = replyDraft.previewText;
+		el.replyPreview.hidden = false;
+		el.messageInput.focus();
+	}
+
+	function clearReplyDraft() {
+		replyDraft = null;
+		el.replyPreview.hidden = true;
+	}
+
+	el.replyPreviewCancel.addEventListener('click', clearReplyDraft);
 
 	// ---- websocket ----
 	function connect() {
@@ -707,6 +1011,12 @@
 			dmUsers.clear();
 			dms.clear();
 			requestedDms.clear();
+			messagesById.clear();
+			for (const users of typingState.values()) {
+				for (const info of users.values()) clearTimeout(info.timer);
+			}
+			typingState.clear();
+			clearReplyDraft();
 			setConnectionUI();
 			el.connectBtn.disabled = false;
 			renderTabs();
@@ -781,20 +1091,27 @@
 					item.kind === 'image'
 						? {
 								kind: 'file',
+								id: item.id,
 								user: item.user,
 								displayName: item.display_name,
 								filename: item.filename,
 								path: item.path,
 								time: new Date(item.at),
+								reactions: {},
 							}
 						: {
 								kind: 'msg',
+								id: item.id,
 								user: item.user,
 								displayName: item.display_name,
 								text: item.text,
+								replyTo: item.reply_to || null,
 								time: new Date(item.at),
+								reactions: {},
 							},
 				);
+				for (const item of historyMessages)
+					registerMessage('channel', msg.channel, item);
 				data.messages = historyMessages.concat(data.messages);
 				if (activeTab === 'channels' && msg.channel === activeChannel)
 					renderMessages();
@@ -803,21 +1120,27 @@
 			case 'message': {
 				pushMessage(msg.channel, {
 					kind: 'msg',
+					id: msg.id,
 					user: msg.user,
 					displayName: msg.display_name,
 					text: msg.text,
+					replyTo: msg.reply_to || null,
 					time: msg.at ? new Date(msg.at) : new Date(),
+					reactions: {},
 				});
+				clearTyping('channel', msg.channel, msg.user);
 				break;
 			}
 			case 'image': {
 				pushMessage(msg.channel, {
 					kind: 'file',
+					id: msg.id,
 					user: msg.user,
 					displayName: msg.display_name,
 					filename: msg.filename,
 					path: msg.path,
 					time: msg.at ? new Date(msg.at) : new Date(),
+					reactions: {},
 				});
 				break;
 			}
@@ -892,20 +1215,27 @@
 					item.kind === 'image'
 						? {
 								kind: 'file',
+								id: item.id,
 								user: item.from,
 								displayName: dmDisplayName(item.from),
 								filename: item.filename,
 								path: item.path,
 								time: new Date(item.at),
+								reactions: {},
 							}
 						: {
 								kind: 'msg',
+								id: item.id,
 								user: item.from,
 								displayName: dmDisplayName(item.from),
 								text: item.text,
+								replyTo: item.reply_to || null,
 								time: new Date(item.at),
+								reactions: {},
 							},
 				);
+				for (const item of historyMessages)
+					registerMessage('dm', other, item);
 				// Same reasoning as channel history: prepend, don't replace —
 				// a live DM could already have arrived (and been rendered)
 				// before this backlog reply came back.
@@ -918,20 +1248,25 @@
 				const other = msg.from === loggedInUser ? msg.to : msg.from;
 				pushToConversation('dm', other, {
 					kind: 'msg',
+					id: msg.id,
 					user: msg.from,
 					displayName:
 						msg.from === loggedInUser
 							? loggedInDisplayName || loggedInUser
 							: msg.from_display_name || msg.from,
 					text: msg.text,
+					replyTo: msg.reply_to || null,
 					time: msg.at ? new Date(msg.at) : new Date(),
+					reactions: {},
 				});
+				clearTyping('dm', other, msg.from);
 				break;
 			}
 			case 'dm_image': {
 				const other = msg.from === loggedInUser ? msg.to : msg.from;
 				pushToConversation('dm', other, {
 					kind: 'file',
+					id: msg.id,
 					user: msg.from,
 					displayName:
 						msg.from === loggedInUser
@@ -940,6 +1275,7 @@
 					filename: msg.filename,
 					path: msg.path,
 					time: msg.at ? new Date(msg.at) : new Date(),
+					reactions: {},
 				});
 				break;
 			}
@@ -972,6 +1308,33 @@
 					);
 				} else {
 					el.loginError.textContent = msg.error || 'Unknown error';
+				}
+				break;
+			}
+			case 'typing': {
+				if (msg.user === loggedInUser) break; // ignore our own echo
+				const kind = msg.channel ? 'channel' : 'dm';
+				const key = msg.channel || msg.user; // DM typing is always from the sender
+				noteTyping(kind, key, msg.user, msg.display_name || msg.user);
+				break;
+			}
+			case 'reaction': {
+				const entry = messagesById.get(msg.message_id);
+				if (!entry) break;
+				const reactions =
+					entry.item.reactions || (entry.item.reactions = {});
+				const users =
+					reactions[msg.emoji] || (reactions[msg.emoji] = new Set());
+				if (msg.added) users.add(msg.user);
+				else users.delete(msg.user);
+				if (users.size === 0) delete reactions[msg.emoji];
+				const conv = activeConversation();
+				if (
+					conv &&
+					conv.kind === entry.kind &&
+					conv.key === entry.key
+				) {
+					renderMessages();
 				}
 				break;
 			}
@@ -1021,10 +1384,29 @@
 		}
 	});
 
+	// Throttled "typing" ping: fires at most once every 2.5s while the
+	// composer has text in it, so a whole message's worth of keystrokes
+	// doesn't spam the server with one event per character.
+	const TYPING_SEND_INTERVAL_MS = 2500;
+
 	el.messageInput.addEventListener('input', () => {
 		el.messageInput.style.height = 'auto';
 		el.messageInput.style.height =
 			Math.min(el.messageInput.scrollHeight, 140) + 'px';
+
+		if (!connected || !loggedInUser) return;
+		const conv = activeConversation();
+		if (!conv || !el.messageInput.value.trim()) return;
+		const now = Date.now();
+		if (now - lastTypingSentAt < TYPING_SEND_INTERVAL_MS) return;
+		lastTypingSentAt = now;
+		if (conv.kind === 'dm') {
+			ws.send(JSON.stringify({ type: 'typing_dm', to: conv.key }));
+		} else {
+			ws.send(
+				JSON.stringify({ type: 'typing_channel', channel: conv.key }),
+			);
+		}
 	});
 
 	// Chunk size for uploads. Sent as raw binary WebSocket frames (no base64,
@@ -1206,6 +1588,7 @@
 		document
 			.querySelectorAll('.attach-menu.open')
 			.forEach((m) => m.classList.remove('open'));
+		closeAllMsgMenus();
 	});
 
 	function sendMessage() {
@@ -1214,16 +1597,38 @@
 		if (!conv) return;
 		const text = el.messageInput.value.trim();
 		if (!text) return;
+		// Only honor the reply draft if it was made in this same
+		// conversation — switching conversations mid-draft would otherwise
+		// silently attach a reply id that means nothing on the other thread.
+		const replyTo =
+			replyDraft &&
+			replyDraft.kind === conv.kind &&
+			replyDraft.key === conv.key
+				? replyDraft.id
+				: null;
 		if (conv.kind === 'dm') {
-			ws.send(JSON.stringify({ type: 'dm', to: conv.key, text }));
+			ws.send(
+				JSON.stringify({
+					type: 'dm',
+					to: conv.key,
+					text,
+					reply_to: replyTo,
+				}),
+			);
 		} else {
 			// Slash-commands (/kick, /ping, …) are just sent as normal chat
 			// text — the server recognizes the leading "/" and checks admin
 			// rights itself, so there's nothing special to do here.
 			ws.send(
-				JSON.stringify({ type: 'message', channel: conv.key, text }),
+				JSON.stringify({
+					type: 'message',
+					channel: conv.key,
+					text,
+					reply_to: replyTo,
+				}),
 			);
 		}
+		clearReplyDraft();
 		el.messageInput.value = '';
 		el.messageInput.style.height = 'auto';
 	}

@@ -101,7 +101,28 @@
 					</div>
 				</div>
 
+				<div class="typing-indicator" id="typingIndicator"></div>
+
 				<div class="composer">
+					<div class="reply-preview" id="replyPreview" hidden>
+						<div class="reply-preview-body">
+							<span class="reply-preview-label"
+								>Replying to <b id="replyPreviewAuthor"></b
+							></span>
+							<span
+								class="reply-preview-text"
+								id="replyPreviewText"
+							></span>
+						</div>
+						<button
+							class="reply-preview-cancel"
+							id="replyPreviewCancel"
+							type="button"
+							aria-label="Cancel reply"
+						>
+							✕
+						</button>
+					</div>
 					<form class="composer-inner" id="composerForm">
 						<textarea
 							id="messageInput"
