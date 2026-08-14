@@ -1,3 +1,5 @@
+// static/app.js
+
 (() => {
 	// Build the ws URL relative to wherever this page is actually served from
 	// (e.g. "/" at the domain root, or "/chat/" behind a reverse-proxy prefix),

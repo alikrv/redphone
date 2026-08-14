@@ -1,3 +1,5 @@
+// src/main.rs
+
 use anyhow::{Context, Result};
 use argon2::{
     Argon2, PasswordVerifier,
