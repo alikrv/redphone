@@ -181,6 +181,7 @@ struct ChannelConfig {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum HistoryItem {
     Message {
+        #[serde(default = "gen_history_id")]
         id: String,
         user: String,
         display_name: String,
@@ -190,6 +191,7 @@ enum HistoryItem {
         reply_to: Option<String>,
     },
     Image {
+        #[serde(default = "gen_history_id")]
         id: String,
         user: String,
         display_name: String,
@@ -197,6 +199,14 @@ enum HistoryItem {
         path: String,
         at: u64,
     },
+}
+
+/// Fallback for `id` when deserializing history lines written before the
+/// reactions/reply feature added the field. Each such line gets a fresh id
+/// generated at load time rather than being rejected as malformed — those
+/// old messages just won't have any reactions to reattach.
+fn gen_history_id() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
 /// One saved item in a DM conversation's on-disk log — a text message or
@@ -208,6 +218,7 @@ enum HistoryItem {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum DmHistoryItem {
     Message {
+        #[serde(default = "gen_history_id")]
         id: String,
         from: String,
         to: String,
@@ -217,6 +228,7 @@ enum DmHistoryItem {
         reply_to: Option<String>,
     },
     Image {
+        #[serde(default = "gen_history_id")]
         id: String,
         from: String,
         to: String,
