@@ -58,10 +58,21 @@
 
 		<main>
 			<aside>
-				<div class="aside-section" style="padding-bottom: 0.2rem">
-					<div class="aside-label">Channels</div>
+				<div class="sidebar-tabs" id="sidebarTabs">
+					<button
+						type="button"
+						class="sidebar-tab active"
+						data-tab="channels"
+					>
+						Channels
+					</button>
+					<button type="button" class="sidebar-tab" data-tab="dms">
+						DMs
+						<span class="tab-badge" id="dmTabBadge"></span>
+					</button>
 				</div>
 				<ul class="channel-list" id="channelList"></ul>
+				<ul class="channel-list dm-list" id="dmList" hidden></ul>
 				<label class="notif-toggle" id="notifToggleRow">
 					<span>🔔 Notifications</span>
 					<input type="checkbox" id="notifToggle" />

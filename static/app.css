@@ -188,6 +188,49 @@ aside {
 	margin-bottom: 0.5rem;
 }
 
+.sidebar-tabs {
+	display: flex;
+	flex: none;
+	border-bottom: 1px solid var(--line);
+}
+.sidebar-tab {
+	flex: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.35rem;
+	background: transparent;
+	border: none;
+	border-bottom: 2px solid transparent;
+	color: var(--text-faint);
+	font-family: var(--mono);
+	font-size: 0.72rem;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	padding: 0.75rem 0.5rem;
+	cursor: pointer;
+}
+.sidebar-tab:hover {
+	color: var(--text-dim);
+}
+.sidebar-tab.active {
+	color: var(--text);
+	border-bottom-color: var(--red);
+}
+.tab-badge {
+	display: none;
+	background: var(--red);
+	color: #fff;
+	font-size: 0.6rem;
+	line-height: 1;
+	padding: 0.24em 0.4em;
+	border-radius: 8px;
+	font-weight: 700;
+}
+.tab-badge.show {
+	display: inline-block;
+}
+
 .channel-list {
 	list-style: none;
 	margin: 0;
@@ -238,6 +281,39 @@ aside {
 	padding: 0.28em 0.45em;
 	border-radius: 8px;
 	font-weight: 700;
+}
+
+.dm-list {
+	padding-top: 0.4rem;
+}
+.dm-item .chan-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.dm-avatar-wrap {
+	position: relative;
+	flex: none;
+	width: 26px;
+	height: 26px;
+}
+.dm-avatar-wrap .avatar {
+	width: 26px;
+	height: 26px;
+	font-size: 0.68rem;
+}
+.dm-status-dot {
+	position: absolute;
+	right: -1px;
+	bottom: -1px;
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: var(--text-faint);
+	border: 2px solid var(--panel);
+}
+.dm-status-dot.online {
+	background: #3fb950;
 }
 
 input,

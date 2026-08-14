@@ -31,7 +31,7 @@ use url::Url;
 #[derive(Parser)]
 #[command(
     name = "redphone",
-    version = "v0.0.3",
+    version,
     about = "Redphone chat server and terminal client"
 )]
 struct Cli {
@@ -108,6 +108,14 @@ struct AppState {
     images_dir: PathBuf,
     /// Where persistent channels' on-disk history logs live.
     history_dir: PathBuf,
+    /// In-memory cache of DM history between two users, keyed by their
+    /// usernames sorted alphabetically (see dm_pair_key) so each pair has
+    /// exactly one entry no matter who messages whom first. Loaded lazily
+    /// from disk the first time either side opens or sends into that
+    /// conversation this run.
+    dm_history: HashMap<(String, String), Vec<DmHistoryItem>>,
+    /// Where per-pair DM conversation logs are persisted.
+    dm_history_dir: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +187,38 @@ enum HistoryItem {
     },
 }
 
+/// One saved item in a DM conversation's on-disk log — a text message or
+/// an image, mirroring HistoryItem above. Unlike channels, every DM
+/// conversation is persisted — there's no per-conversation opt-in, since
+/// the whole point of a DM thread is that it's there when you come back
+/// to it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DmHistoryItem {
+    Message {
+        from: String,
+        to: String,
+        text: String,
+        at: u64,
+    },
+    Image {
+        from: String,
+        to: String,
+        filename: String,
+        path: String,
+        at: u64,
+    },
+}
+
+/// One entry in the DM tab's user list: who they are and whether they're
+/// currently connected, so the client can show an online/offline dot.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct DmUserEntry {
+    user: String,
+    display_name: String,
+    online: bool,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClientMessage {
@@ -193,9 +233,30 @@ enum ClientMessage {
         channel: String,
         text: String,
     },
+    /// Opens a DM conversation with `with` — the server replies with
+    /// DmHistory. Mirrors Join, but for a 1:1 conversation instead of a
+    /// channel: it doesn't change any membership, it just triggers a
+    /// history replay for this connection.
+    OpenDm {
+        with: String,
+    },
+    Dm {
+        to: String,
+        text: String,
+    },
     UploadStart {
         upload_id: String,
         channel: String,
+        filename: String,
+        size: u64,
+    },
+    /// Same idea as UploadStart, but the destination is a DM conversation
+    /// instead of a channel. Kept as a separate variant (rather than
+    /// making `channel` optional) so the two upload flows can't be
+    /// confused for each other on the wire.
+    DmUploadStart {
+        upload_id: String,
+        to: String,
         filename: String,
         size: u64,
     },
@@ -208,7 +269,7 @@ enum ClientMessage {
     Logout,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ServerMessage {
     LoginOk {
@@ -226,6 +287,18 @@ enum ServerMessage {
     ChannelList {
         channels: Vec<String>,
     },
+    /// Every other registered user, for the DM tab's contact list — sent
+    /// right after ChannelList. `online` reflects who's connected right
+    /// now; Presence keeps it current afterwards.
+    UserList {
+        users: Vec<DmUserEntry>,
+    },
+    /// A user's connection count crossed zero in either direction. Lets
+    /// the DM tab update its online/offline dot live without polling.
+    Presence {
+        user: String,
+        online: bool,
+    },
     /// Backlog for a persistent channel, sent once right after ChannelList
     /// for every channel with `persistent = true` — so announcements are
     /// visible even if they were posted before this login, or while the
@@ -233,6 +306,11 @@ enum ServerMessage {
     History {
         channel: String,
         items: Vec<HistoryItem>,
+    },
+    /// Backlog for a DM conversation, sent in reply to OpenDm.
+    DmHistory {
+        with: String,
+        items: Vec<DmHistoryItem>,
     },
     Joined {
         channel: String,
@@ -248,6 +326,26 @@ enum ServerMessage {
         channel: String,
         user: String,
         display_name: String,
+        filename: String,
+        path: String,
+        at: u64,
+    },
+    /// A DM, delivered to both the sender's own connection(s) (so it shows
+    /// up in their own thread) and the recipient's, if they're online.
+    /// Always persisted regardless of who's currently connected — see
+    /// DmHistoryItem.
+    Dm {
+        from: String,
+        from_display_name: String,
+        to: String,
+        text: String,
+        at: u64,
+    },
+    /// An image/file sent in a DM, delivered the same way as Dm above.
+    DmImage {
+        from: String,
+        from_display_name: String,
+        to: String,
         filename: String,
         path: String,
         at: u64,
@@ -329,6 +427,7 @@ async fn run_server(bind: String, dir: PathBuf) -> Result<()> {
     let pfp_dir = dir.join("userspfps");
     let images_dir = dir.join("images");
     let history_dir = dir.join("channel_history");
+    let dm_history_dir = dir.join("dm_history");
 
     fs::create_dir_all(&pfp_dir)
         .with_context(|| format!("creating pfp directory {}", pfp_dir.display()))?;
@@ -340,6 +439,8 @@ async fn run_server(bind: String, dir: PathBuf) -> Result<()> {
             history_dir.display()
         )
     })?;
+    fs::create_dir_all(&dm_history_dir)
+        .with_context(|| format!("creating dm_history directory {}", dm_history_dir.display()))?;
 
     let config_text = fs::read_to_string(&config_path)
         .with_context(|| format!("reading config file {}", config_path.display()))?;
@@ -452,6 +553,8 @@ async fn run_server(bind: String, dir: PathBuf) -> Result<()> {
         pfp_dir,
         images_dir,
         history_dir,
+        dm_history: HashMap::new(),
+        dm_history_dir,
     }));
 
     let app = Router::new()
@@ -616,6 +719,26 @@ fn print_server_message(message: ServerMessage) {
         ServerMessage::ChannelList { channels } => {
             println!("*** available channels: {}", channels.join(", "));
         }
+        ServerMessage::UserList { users } => {
+            let names: Vec<String> = users
+                .iter()
+                .map(|u| {
+                    format!(
+                        "{}{}",
+                        u.display_name,
+                        if u.online { " (online)" } else { "" }
+                    )
+                })
+                .collect();
+            println!("*** users: {}", names.join(", "));
+        }
+        ServerMessage::Presence { user, online } => {
+            println!(
+                "*** {} is now {}",
+                user,
+                if online { "online" } else { "offline" }
+            );
+        }
         ServerMessage::History { channel, items } => {
             println!("*** {} history ({} messages):", channel, items.len());
             for item in items {
@@ -640,6 +763,38 @@ fn print_server_message(message: ServerMessage) {
         }
         ServerMessage::Joined { channel } => {
             println!("*** joined {}", channel);
+        }
+        ServerMessage::DmHistory { with, items } => {
+            println!("*** DM history with {} ({} messages):", with, items.len());
+            for item in items {
+                match item {
+                    DmHistoryItem::Message { from, text, .. } => {
+                        println!("  [dm:{}] {}: {}", with, from, text);
+                    }
+                    DmHistoryItem::Image { from, filename, .. } => {
+                        println!("  [dm:{}] {} sent an image: {}", with, from, filename);
+                    }
+                }
+            }
+        }
+        ServerMessage::Dm {
+            from,
+            from_display_name,
+            text,
+            ..
+        } => {
+            println!("[dm:{}] {}: {}", from, from_display_name, text);
+        }
+        ServerMessage::DmImage {
+            from,
+            from_display_name,
+            filename,
+            ..
+        } => {
+            println!(
+                "[dm:{}] {} sent an image: {}",
+                from, from_display_name, filename
+            );
         }
         ServerMessage::Message {
             channel,
@@ -927,13 +1082,21 @@ async fn ws_handler(
 // enforces (a client-side check can always be bypassed).
 const MAX_UPLOAD_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 
+/// Where a chunked upload ends up once it's finished — a channel post or a
+/// DM. Purely server-internal bookkeeping, not sent over the wire (the
+/// client already knows which of UploadStart/DmUploadStart it sent).
+enum UploadTarget {
+    Channel(String),
+    Dm(String),
+}
+
 /// Tracks a single in-progress chunked upload for one WebSocket connection.
 /// Chunks arrive as raw binary frames and are streamed straight to disk as
 /// they come in, so memory use stays bounded to one chunk regardless of the
 /// overall file size.
 struct ActiveUpload {
     upload_id: String,
-    channel: String,
+    target: UploadTarget,
     filename: String,
     display_name: String,
     user: String,
@@ -1042,6 +1205,13 @@ async fn handle_socket(stream: WebSocket, state: Arc<Mutex<AppState>>) {
         if let Some(user) = username {
             state.sessions.retain(|_, v| v != &user);
             leave_all_channels(&mut state, &user, &channels);
+            broadcast_all(
+                &state,
+                &ServerMessage::Presence {
+                    user,
+                    online: false,
+                },
+            );
         }
     }
 
@@ -1109,7 +1279,7 @@ async fn process_client_message(
                 id,
                 &state,
                 ServerMessage::LoginOk {
-                    user: username,
+                    user: username.clone(),
                     display_name,
                     admin,
                 },
@@ -1124,6 +1294,20 @@ async fn process_client_message(
                     channels: state.channel_order.clone(),
                 },
             );
+            // Every other registered user, for the DM tab's contact list,
+            // with each one's current online status.
+            let online: HashSet<String> = state.connection_users.values().cloned().collect();
+            let dm_users: Vec<DmUserEntry> = state
+                .users
+                .keys()
+                .filter(|name| name.as_str() != username.as_str())
+                .map(|name| DmUserEntry {
+                    user: name.clone(),
+                    display_name: display_name_of(&state, name),
+                    online: online.contains(name),
+                })
+                .collect();
+            send_to(id, &state, ServerMessage::UserList { users: dm_users });
             // Replay backlog for persistent channels — this happens while
             // we still hold the lock from the silent-subscribe step above,
             // so it's a clean snapshot of "everything posted before this
@@ -1146,6 +1330,15 @@ async fn process_client_message(
                     );
                 }
             }
+            // Tell everyone else this user is now online, so their DM tab
+            // (if open) can update the dot live.
+            broadcast_all(
+                &state,
+                &ServerMessage::Presence {
+                    user: username,
+                    online: true,
+                },
+            );
         }
         ClientMessage::Join { channel } => {
             let user = user_name.as_ref().context("not logged in")?.clone();
@@ -1244,6 +1437,92 @@ async fn process_client_message(
                 },
             );
         }
+        ClientMessage::OpenDm { with } => {
+            let user = user_name.as_ref().context("not logged in")?.clone();
+            let mut state = state.lock().unwrap();
+            if with == user {
+                send_to(
+                    id,
+                    &state,
+                    ServerMessage::Error {
+                        error: "can't DM yourself".into(),
+                    },
+                );
+                return Ok(());
+            }
+            if !state.users.contains_key(&with) {
+                send_to(
+                    id,
+                    &state,
+                    ServerMessage::Error {
+                        error: format!("unknown user: {}", with),
+                    },
+                );
+                return Ok(());
+            }
+            let items = load_dm_history(&mut state, &user, &with);
+            send_to(id, &state, ServerMessage::DmHistory { with, items });
+        }
+        ClientMessage::Dm { to, text } => {
+            let user = user_name.as_ref().context("not logged in")?.clone();
+            let mut state = state.lock().unwrap();
+            if to == user {
+                send_to(
+                    id,
+                    &state,
+                    ServerMessage::Error {
+                        error: "can't DM yourself".into(),
+                    },
+                );
+                return Ok(());
+            }
+            if !state.users.contains_key(&to) {
+                send_to(
+                    id,
+                    &state,
+                    ServerMessage::Error {
+                        error: format!("unknown user: {}", to),
+                    },
+                );
+                return Ok(());
+            }
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                return Ok(());
+            }
+
+            let from_display_name = display_name_of(&state, &user);
+            let at = now_millis();
+            append_dm_history(
+                &mut state,
+                &user,
+                &to,
+                DmHistoryItem::Message {
+                    from: user.clone(),
+                    to: to.clone(),
+                    text: text.clone(),
+                    at,
+                },
+            );
+
+            let dm = ServerMessage::Dm {
+                from: user.clone(),
+                from_display_name,
+                to: to.clone(),
+                text,
+                at,
+            };
+            // Deliver to the recipient's connection(s), if they're online,
+            // and echo back to the sender's own — that's how it shows up
+            // in the sender's own thread without a client-side optimistic
+            // insert.
+            for conn_id in connections_for_user(&state, &to) {
+                send_to(&conn_id, &state, dm.clone());
+            }
+            for conn_id in connections_for_user(&state, &user) {
+                send_to(&conn_id, &state, dm.clone());
+            }
+        }
         ClientMessage::UploadStart {
             upload_id,
             channel,
@@ -1302,7 +1581,72 @@ async fn process_client_message(
 
             *active_upload = Some(ActiveUpload {
                 upload_id,
-                channel,
+                target: UploadTarget::Channel(channel),
+                filename,
+                display_name,
+                user,
+                expected_size: size,
+                received: 0,
+                file,
+                path,
+            });
+        }
+        ClientMessage::DmUploadStart {
+            upload_id,
+            to,
+            filename,
+            size,
+        } => {
+            let user = user_name.as_ref().context("not logged in")?.clone();
+
+            if to == user {
+                send_error(id, state, "can't DM yourself".into()).await;
+                return Ok(());
+            }
+            let (known, display_name, images_dir) = {
+                let state = state.lock().unwrap();
+                (
+                    state.users.contains_key(&to),
+                    display_name_of(&state, &user),
+                    state.images_dir.clone(),
+                )
+            };
+            if !known {
+                send_error(id, state, format!("unknown user: {}", to)).await;
+                return Ok(());
+            }
+            if size > MAX_UPLOAD_BYTES {
+                send_error(id, state, "file too large (max 1 GB)".into()).await;
+                return Ok(());
+            }
+            if active_upload.is_some() {
+                send_error(
+                    id,
+                    state,
+                    "an upload is already in progress on this connection".into(),
+                )
+                .await;
+                return Ok(());
+            }
+
+            let filename = Path::new(&filename)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "upload".to_string());
+
+            let img_dir = images_dir.join(&user);
+            tokio::fs::create_dir_all(&img_dir)
+                .await
+                .context("creating image directory")?;
+            let path = img_dir.join(&filename);
+            let file = tokio::fs::File::create(&path)
+                .await
+                .context("creating upload file")?;
+
+            *active_upload = Some(ActiveUpload {
+                upload_id,
+                target: UploadTarget::Dm(to),
                 filename,
                 display_name,
                 user,
@@ -1336,32 +1680,65 @@ async fn process_client_message(
             let image_path = format!("/images/{}/{}", upload.user, upload.filename);
             let at = now_millis();
 
-            if state.persistent_channels.contains(&upload.channel) {
-                append_history(
-                    &mut state,
-                    &upload.channel,
-                    HistoryItem::Image {
-                        user: upload.user.clone(),
-                        display_name: upload.display_name.clone(),
-                        filename: upload.filename.clone(),
-                        path: image_path.clone(),
-                        at,
-                    },
-                );
-            }
+            match upload.target {
+                UploadTarget::Channel(channel) => {
+                    if state.persistent_channels.contains(&channel) {
+                        append_history(
+                            &mut state,
+                            &channel,
+                            HistoryItem::Image {
+                                user: upload.user.clone(),
+                                display_name: upload.display_name.clone(),
+                                filename: upload.filename.clone(),
+                                path: image_path.clone(),
+                                at,
+                            },
+                        );
+                    }
 
-            broadcast(
-                &state,
-                &upload.channel,
-                &ServerMessage::Image {
-                    channel: upload.channel.clone(),
-                    user: upload.user.clone(),
-                    display_name: upload.display_name.clone(),
-                    filename: upload.filename.clone(),
-                    path: image_path,
-                    at,
-                },
-            );
+                    broadcast(
+                        &state,
+                        &channel,
+                        &ServerMessage::Image {
+                            channel: channel.clone(),
+                            user: upload.user.clone(),
+                            display_name: upload.display_name.clone(),
+                            filename: upload.filename.clone(),
+                            path: image_path,
+                            at,
+                        },
+                    );
+                }
+                UploadTarget::Dm(to) => {
+                    append_dm_history(
+                        &mut state,
+                        &upload.user,
+                        &to,
+                        DmHistoryItem::Image {
+                            from: upload.user.clone(),
+                            to: to.clone(),
+                            filename: upload.filename.clone(),
+                            path: image_path.clone(),
+                            at,
+                        },
+                    );
+
+                    let dm_image = ServerMessage::DmImage {
+                        from: upload.user.clone(),
+                        from_display_name: upload.display_name.clone(),
+                        to: to.clone(),
+                        filename: upload.filename.clone(),
+                        path: image_path,
+                        at,
+                    };
+                    for conn_id in connections_for_user(&state, &to) {
+                        send_to(&conn_id, &state, dm_image.clone());
+                    }
+                    for conn_id in connections_for_user(&state, &upload.user) {
+                        send_to(&conn_id, &state, dm_image.clone());
+                    }
+                }
+            }
         }
         ClientMessage::UploadCancel { upload_id } => {
             let matches = active_upload
@@ -1382,6 +1759,13 @@ async fn process_client_message(
                 state.connection_users.remove(id);
                 leave_all_channels(&mut state, &user, joined_channels);
                 joined_channels.clear();
+                broadcast_all(
+                    &state,
+                    &ServerMessage::Presence {
+                        user,
+                        online: false,
+                    },
+                );
             }
         }
     }
@@ -1445,6 +1829,96 @@ fn append_history(state: &mut AppState, channel: &str, item: HistoryItem) {
 
     if let Ok(line) = serde_json::to_string(&item) {
         let path = channel_history_path(&state.history_dir, channel);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write as _;
+            let _ = writeln!(file, "{}", line);
+        }
+    }
+}
+
+/// Canonical key for a DM conversation between two users: their usernames
+/// sorted alphabetically, so "alice"/"bob" and "bob"/"alice" both land on
+/// the same cache entry and the same file regardless of who sent first.
+fn dm_pair_key(a: &str, b: &str) -> (String, String) {
+    if a <= b {
+        (a.to_string(), b.to_string())
+    } else {
+        (b.to_string(), a.to_string())
+    }
+}
+
+/// On-disk path for a DM conversation's append-only log.
+fn dm_history_path(base: &Path, a: &str, b: &str) -> PathBuf {
+    let (x, y) = dm_pair_key(a, b);
+    let safe = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    base.join(format!("{}__{}.jsonl", safe(&x), safe(&y)))
+}
+
+/// Returns the DM history between `a` and `b`, loading it from disk into
+/// the in-memory cache the first time this pair is touched this run.
+fn load_dm_history(state: &mut AppState, a: &str, b: &str) -> Vec<DmHistoryItem> {
+    let key = dm_pair_key(a, b);
+    if let Some(items) = state.dm_history.get(&key) {
+        return items.clone();
+    }
+    let path = dm_history_path(&state.dm_history_dir, a, b);
+    let mut items = Vec::new();
+    if let Ok(contents) = std::fs::read_to_string(&path) {
+        for (line_no, line) in contents.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<DmHistoryItem>(line) {
+                Ok(item) => items.push(item),
+                Err(err) => eprintln!(
+                    "warning: skipping malformed dm history line {}:{}: {}",
+                    path.display(),
+                    line_no + 1,
+                    err
+                ),
+            }
+        }
+    }
+    state.dm_history.insert(key, items.clone());
+    items
+}
+
+/// Records an item (message or image) in a DM conversation's history:
+/// appends it to the in-memory cache and best-effort appends it to the
+/// on-disk log. Unlike channels, every DM conversation is persisted —
+/// there's no opt-out. `from`/`to` are passed explicitly rather than
+/// pulled off `item` since DmHistoryItem is an enum (message vs image)
+/// and both variants already carry the same from/to, just duplicated
+/// per-variant for clean (de)serialization.
+fn append_dm_history(state: &mut AppState, from: &str, to: &str, item: DmHistoryItem) {
+    let key = dm_pair_key(from, to);
+    // Make sure the cache is populated from disk before we push onto it,
+    // otherwise a DM sent before either side has opened the conversation
+    // this run would silently drop everything that was there before.
+    if !state.dm_history.contains_key(&key) {
+        load_dm_history(state, from, to);
+    }
+    state.dm_history.entry(key).or_default().push(item.clone());
+
+    if let Ok(line) = serde_json::to_string(&item) {
+        let path = dm_history_path(&state.dm_history_dir, from, to);
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -1727,5 +2201,14 @@ fn broadcast(state: &AppState, channel: &str, message: &ServerMessage) {
                 }
             }
         }
+    }
+}
+
+/// Sends to every currently-connected connection, logged in or not.
+/// Used for Presence, since anyone with the DM tab open should see it.
+fn broadcast_all(state: &AppState, message: &ServerMessage) {
+    let payload = serde_json::to_string(message).unwrap();
+    for tx in state.connections.values() {
+        let _ = tx.send(Message::Text(payload.clone()));
     }
 }

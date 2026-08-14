@@ -24,6 +24,24 @@
 	/** channelName -> { messages: [], users: Set, unread: number } */
 	const channels = new Map();
 
+	// ---- DM state ----
+	/** 'channels' | 'dms' — which sidebar tab (and therefore which kind of
+	 *  conversation) is currently on screen. Channels and DMs each keep
+	 *  their own "currently open" pointer below so switching tabs doesn't
+	 *  lose your place in either. */
+	let activeTab = 'channels';
+	let activeDmUser = null;
+	/** username -> { displayName, online } — every other registered user,
+	 *  from user_list at login, kept current by presence events. */
+	const dmUsers = new Map();
+	/** username -> { messages: [], unread: number } — one entry per DM
+	 *  conversation, keyed by the *other* person's username. */
+	const dms = new Map();
+	/** Users we've already requested history for this session (open_dm) —
+	 *  requested once, like enteredChannels for "joined". Re-requesting on
+	 *  every tab switch would re-prepend the same history on top of itself. */
+	const requestedDms = new Set();
+
 	// Desktop notifications are opt-in and persisted locally so the choice
 	// survives a reload. Off by default.
 	let notificationsEnabled =
@@ -40,7 +58,10 @@
 		statusText: document.getElementById('statusText'),
 		whoText: document.getElementById('whoText'),
 		logoutBtn: document.getElementById('logoutBtn'),
+		sidebarTabs: document.getElementById('sidebarTabs'),
+		dmTabBadge: document.getElementById('dmTabBadge'),
 		channelList: document.getElementById('channelList'),
+		dmList: document.getElementById('dmList'),
 		myAvatar: document.getElementById('myAvatar'),
 		myName: document.getElementById('myName'),
 		chChannelName: document.getElementById('chChannelName'),
@@ -232,6 +253,42 @@
 		return channels.get(name);
 	}
 
+	function ensureDm(user) {
+		if (!dms.has(user)) {
+			dms.set(user, { messages: [], unread: 0 });
+		}
+		return dms.get(user);
+	}
+
+	function dmDisplayName(user) {
+		if (user === loggedInUser) return loggedInDisplayName || loggedInUser;
+		return dmUsers.get(user)?.displayName || user;
+	}
+
+	/** The conversation currently on screen, regardless of whether that's a
+	 *  channel or a DM — {kind, key, data} or null if nothing's selected
+	 *  (e.g. just switched to an empty DMs tab). Centralizing this is what
+	 *  lets renderMessages/the composer/uploads stay a single code path for
+	 *  both kinds of conversation instead of two parallel ones. */
+	function activeConversation() {
+		if (activeTab === 'dms') {
+			return activeDmUser
+				? {
+						kind: 'dm',
+						key: activeDmUser,
+						data: ensureDm(activeDmUser),
+					}
+				: null;
+		}
+		return activeChannel
+			? {
+					kind: 'channel',
+					key: activeChannel,
+					data: ensureChannel(activeChannel),
+				}
+			: null;
+	}
+
 	function renderChannelList() {
 		el.channelList.innerHTML = '';
 		// Fall back to whatever's locally known (sorted) if we somehow haven't
@@ -243,11 +300,11 @@
 		for (const name of names) {
 			const data = ensureChannel(name);
 			const li = document.createElement('li');
-			li.className =
-				'channel-item' + (name === activeChannel ? ' active' : '');
+			const isActive = activeTab === 'channels' && name === activeChannel;
+			li.className = 'channel-item' + (isActive ? ' active' : '');
 			li.innerHTML =
 				`<span class="hash">#</span><span class="chan-label"></span>` +
-				(data.unread > 0 && name !== activeChannel
+				(data.unread > 0 && !isActive
 					? `<span class="unread">${data.unread}</span>`
 					: '');
 			li.querySelector('.chan-label').textContent = name.replace(
@@ -259,14 +316,82 @@
 		}
 	}
 
+	function renderDmList() {
+		el.dmList.innerHTML = '';
+		const names = [...dmUsers.keys()].sort((a, b) => {
+			const infoA = dmUsers.get(a);
+			const infoB = dmUsers.get(b);
+			if (!!infoA.online !== !!infoB.online) return infoA.online ? -1 : 1;
+			return (infoA.displayName || a).localeCompare(
+				infoB.displayName || b,
+			);
+		});
+		for (const user of names) {
+			const info = dmUsers.get(user);
+			const data = ensureDm(user);
+			const isActive = activeTab === 'dms' && user === activeDmUser;
+			const li = document.createElement('li');
+			li.className = 'channel-item dm-item' + (isActive ? ' active' : '');
+			li.innerHTML =
+				`<span class="dm-avatar-wrap"><span class="avatar"></span>` +
+				`<span class="dm-status-dot${info.online ? ' online' : ''}"></span></span>` +
+				`<span class="chan-label"></span>` +
+				(data.unread > 0 && !isActive
+					? `<span class="unread">${data.unread}</span>`
+					: '');
+			li.querySelector('.avatar').innerHTML = avatarInner(
+				user,
+				info.displayName,
+			);
+			li.querySelector('.chan-label').textContent =
+				info.displayName || user;
+			li.addEventListener('click', () => switchDm(user));
+			el.dmList.appendChild(li);
+		}
+
+		const totalUnread = [...dms.values()].reduce(
+			(sum, d) => sum + d.unread,
+			0,
+		);
+		el.dmTabBadge.textContent =
+			totalUnread > 99 ? '99+' : String(totalUnread);
+		el.dmTabBadge.classList.toggle('show', totalUnread > 0);
+	}
+
+	function renderTabs() {
+		el.sidebarTabs.querySelectorAll('.sidebar-tab').forEach((btn) => {
+			btn.classList.toggle('active', btn.dataset.tab === activeTab);
+		});
+		el.channelList.hidden = activeTab !== 'channels';
+		el.dmList.hidden = activeTab !== 'dms';
+	}
+
+	function switchTab(tab) {
+		if (tab === activeTab) return;
+		activeTab = tab;
+		renderTabs();
+		updateConversationHeader();
+		renderChannelList();
+		renderDmList();
+		renderMessages();
+		updateComposerState();
+	}
+
+	el.sidebarTabs.addEventListener('click', (e) => {
+		const btn = e.target.closest('.sidebar-tab');
+		if (btn) switchTab(btn.dataset.tab);
+	});
+
 	function switchChannel(name, opts = {}) {
 		const { announce = true } = opts;
+		activeTab = 'channels';
 		activeChannel = name;
 		const data = ensureChannel(name);
 		data.unread = 0;
-		el.chChannelName.innerHTML = `<span class="hash">#</span>${escapeHtml(name.replace(/^#/, ''))}`;
-		updateChannelMeta();
+		renderTabs();
+		updateConversationHeader();
 		renderChannelList();
+		renderDmList();
 		renderMessages();
 		updateComposerState();
 		// Membership (receiving messages) already happened silently at login.
@@ -279,27 +404,62 @@
 		}
 	}
 
-	function updateChannelMeta() {
-		if (!activeChannel) {
+	function switchDm(user) {
+		activeTab = 'dms';
+		activeDmUser = user;
+		const data = ensureDm(user);
+		data.unread = 0;
+		renderTabs();
+		updateConversationHeader();
+		renderChannelList();
+		renderDmList();
+		renderMessages();
+		updateComposerState();
+		// Like enteredChannels/join above: history is only requested the
+		// first time this conversation is opened this session, otherwise
+		// re-opening it would re-prepend the same backlog on top of itself.
+		if (!requestedDms.has(user)) {
+			requestedDms.add(user);
+			ws.send(JSON.stringify({ type: 'open_dm', with: user }));
+		}
+	}
+
+	function updateConversationHeader() {
+		const conv = activeConversation();
+		if (!conv) {
+			el.chChannelName.innerHTML =
+				activeTab === 'dms' ? '—' : `<span class="hash">#</span>—`;
 			el.chMeta.textContent = '';
 			return;
 		}
-		const data = ensureChannel(activeChannel);
-		const count = data.users.size;
-		el.chMeta.textContent = count > 0 ? `${count} online` : '';
+		if (conv.kind === 'channel') {
+			el.chChannelName.innerHTML = `<span class="hash">#</span>${escapeHtml(conv.key.replace(/^#/, ''))}`;
+			const count = conv.data.users.size;
+			el.chMeta.textContent = count > 0 ? `${count} online` : '';
+		} else {
+			const info = dmUsers.get(conv.key);
+			el.chChannelName.textContent = info?.displayName || conv.key;
+			el.chMeta.textContent = info?.online ? 'online' : 'offline';
+		}
 	}
 
 	function updateComposerState() {
-		const canSend = connected && loggedInUser && activeChannel;
+		const conv = activeConversation();
+		const canSend = connected && loggedInUser && !!conv;
 		el.messageInput.disabled = !canSend;
 		el.sendBtn.disabled = !canSend;
 		el.uploadBtn.disabled = !canSend;
-		if (!activeChannel) {
-			el.messageInput.placeholder = 'Join a channel to chat…';
-		} else if (loggedInAdmin) {
-			el.messageInput.placeholder = `Message #${activeChannel.replace(/^#/, '')}… (/kick user, /ping user)`;
+		if (!conv) {
+			el.messageInput.placeholder =
+				activeTab === 'dms'
+					? 'Select someone to message…'
+					: 'Join a channel to chat…';
+		} else if (conv.kind === 'channel') {
+			el.messageInput.placeholder = loggedInAdmin
+				? `Message #${conv.key.replace(/^#/, '')}… (/kick user, /ping user)`
+				: `Message #${conv.key.replace(/^#/, '')}…`;
 		} else {
-			el.messageInput.placeholder = `Message #${activeChannel.replace(/^#/, '')}…`;
+			el.messageInput.placeholder = `Message ${dmDisplayName(conv.key)}…`;
 		}
 	}
 
@@ -319,16 +479,24 @@
 
 	function renderMessages() {
 		el.messages.innerHTML = '';
-		if (!activeChannel) {
+		const conv = activeConversation();
+		if (!conv) {
+			el.emptyState.innerHTML =
+				activeTab === 'dms'
+					? `<div class="glyph">✉</div>Pick someone from the DMs list to start chatting.`
+					: `<div class="glyph">☏</div>Log in and join a channel to start talking.`;
 			el.emptyState.style.display = '';
 			el.messages.appendChild(el.emptyState);
 			return;
 		}
-		const data = ensureChannel(activeChannel);
+		const data = conv.data;
 		if (data.messages.length === 0) {
 			const empty = document.createElement('div');
 			empty.className = 'empty-state';
-			empty.innerHTML = `<div class="glyph">#</div>Nobody has said anything in <strong>${escapeHtml(activeChannel)}</strong> yet.`;
+			empty.innerHTML =
+				conv.kind === 'channel'
+					? `<div class="glyph">#</div>Nobody has said anything in <strong>${escapeHtml(conv.key)}</strong> yet.`
+					: `<div class="glyph">✉</div>No messages with <strong>${escapeHtml(dmDisplayName(conv.key))}</strong> yet — say hi!`;
 			el.messages.appendChild(empty);
 			return;
 		}
@@ -473,19 +641,35 @@
 		el.messages.scrollTop = el.messages.scrollHeight;
 	}
 
-	function pushMessage(channelName, item) {
-		const data = ensureChannel(channelName);
+	/** Pushes a message/sys-line into a specific conversation (channel or
+	 *  DM) — the one place that decides "is this on screen right now, or
+	 *  does it just bump an unread badge". */
+	function pushToConversation(kind, key, item) {
+		const data = kind === 'dm' ? ensureDm(key) : ensureChannel(key);
 		data.messages.push(item);
-		if (channelName === activeChannel) {
+		const isActive =
+			kind === 'dm'
+				? activeTab === 'dms' && activeDmUser === key
+				: activeTab === 'channels' && activeChannel === key;
+		if (isActive) {
 			renderMessages();
 		} else {
 			data.unread += 1;
-			renderChannelList();
+			if (kind === 'dm') renderDmList();
+			else renderChannelList();
 		}
 	}
 
-	function pushSys(channelName, html, kind = 'sys') {
-		pushMessage(channelName, { kind, html, time: new Date() });
+	function pushMessage(channelName, item) {
+		pushToConversation('channel', channelName, item);
+	}
+
+	function pushSys(kind, key, html, sysKind = 'sys') {
+		pushToConversation(kind, key, {
+			kind: sysKind,
+			html,
+			time: new Date(),
+		});
 	}
 
 	// ---- websocket ----
@@ -516,9 +700,16 @@
 			channelOrder = [];
 			enteredChannels = new Set();
 			channels.clear();
+			activeTab = 'channels';
+			activeDmUser = null;
+			dmUsers.clear();
+			dms.clear();
+			requestedDms.clear();
 			setConnectionUI();
 			el.connectBtn.disabled = false;
+			renderTabs();
 			renderChannelList();
+			renderDmList();
 			renderMessages();
 			updateComposerState();
 		};
@@ -603,7 +794,8 @@
 							},
 				);
 				data.messages = historyMessages.concat(data.messages);
-				if (msg.channel === activeChannel) renderMessages();
+				if (activeTab === 'channels' && msg.channel === activeChannel)
+					renderMessages();
 				break;
 			}
 			case 'message': {
@@ -630,8 +822,10 @@
 			case 'user_joined': {
 				const data = ensureChannel(msg.channel);
 				data.users.add(msg.user);
-				if (msg.channel === activeChannel) updateChannelMeta();
+				if (activeTab === 'channels' && msg.channel === activeChannel)
+					updateConversationHeader();
 				pushSys(
+					'channel',
 					msg.channel,
 					`<span class="who">${escapeHtml(msg.display_name || msg.user)}</span> joined ${escapeHtml(msg.channel)}`,
 				);
@@ -640,8 +834,10 @@
 			case 'user_left': {
 				const data = ensureChannel(msg.channel);
 				data.users.delete(msg.user);
-				if (msg.channel === activeChannel) updateChannelMeta();
+				if (activeTab === 'channels' && msg.channel === activeChannel)
+					updateConversationHeader();
 				pushSys(
+					'channel',
 					msg.channel,
 					`<span class="who">${escapeHtml(msg.display_name || msg.user)}</span> left ${escapeHtml(msg.channel)}`,
 				);
@@ -660,9 +856,100 @@
 				notifyPing(fromName, msg.text || '');
 				break;
 			}
+			case 'user_list': {
+				// Every other registered user, for the DM tab — sent right
+				// after channel_list at login. `online` here is a snapshot;
+				// 'presence' events keep it current afterwards.
+				dmUsers.clear();
+				for (const u of Array.isArray(msg.users) ? msg.users : []) {
+					dmUsers.set(u.user, {
+						displayName: u.display_name || u.user,
+						online: !!u.online,
+					});
+				}
+				renderDmList();
+				if (activeTab === 'dms') updateConversationHeader();
+				break;
+			}
+			case 'presence': {
+				const info = dmUsers.get(msg.user);
+				if (info) {
+					info.online = !!msg.online;
+					renderDmList();
+					if (activeTab === 'dms' && activeDmUser === msg.user) {
+						updateConversationHeader();
+					}
+				}
+				break;
+			}
+			case 'dm_history': {
+				const other = msg.with;
+				const data = ensureDm(other);
+				const items = Array.isArray(msg.items) ? msg.items : [];
+				const historyMessages = items.map((item) =>
+					item.kind === 'image'
+						? {
+								kind: 'file',
+								user: item.from,
+								displayName: dmDisplayName(item.from),
+								filename: item.filename,
+								path: item.path,
+								time: new Date(item.at),
+							}
+						: {
+								kind: 'msg',
+								user: item.from,
+								displayName: dmDisplayName(item.from),
+								text: item.text,
+								time: new Date(item.at),
+							},
+				);
+				// Same reasoning as channel history: prepend, don't replace —
+				// a live DM could already have arrived (and been rendered)
+				// before this backlog reply came back.
+				data.messages = historyMessages.concat(data.messages);
+				if (activeTab === 'dms' && activeDmUser === other)
+					renderMessages();
+				break;
+			}
+			case 'dm': {
+				const other = msg.from === loggedInUser ? msg.to : msg.from;
+				pushToConversation('dm', other, {
+					kind: 'msg',
+					user: msg.from,
+					displayName:
+						msg.from === loggedInUser
+							? loggedInDisplayName || loggedInUser
+							: msg.from_display_name || msg.from,
+					text: msg.text,
+					time: msg.at ? new Date(msg.at) : new Date(),
+				});
+				break;
+			}
+			case 'dm_image': {
+				const other = msg.from === loggedInUser ? msg.to : msg.from;
+				pushToConversation('dm', other, {
+					kind: 'file',
+					user: msg.from,
+					displayName:
+						msg.from === loggedInUser
+							? loggedInDisplayName || loggedInUser
+							: msg.from_display_name || msg.from,
+					filename: msg.filename,
+					path: msg.path,
+					time: msg.at ? new Date(msg.at) : new Date(),
+				});
+				break;
+			}
 			case 'info': {
-				if (activeChannel)
-					pushSys(activeChannel, escapeHtml(msg.message || 'Done.'));
+				const conv = activeConversation();
+				if (conv) {
+					pushSys(
+						conv.kind,
+						conv.key,
+						escapeHtml(msg.message || 'Done.'),
+					);
+				}
 				break;
 			}
 			case 'kicked': {
@@ -673,9 +960,11 @@
 				break;
 			}
 			case 'error': {
-				if (activeChannel) {
+				const conv = activeConversation();
+				if (conv) {
 					pushSys(
-						activeChannel,
+						conv.kind,
+						conv.key,
 						escapeHtml(msg.error || 'Unknown error'),
 						'err',
 					);
@@ -778,10 +1067,12 @@
 	}
 
 	async function sendFileUpload(file) {
-		if (!file || !connected || !loggedInUser || !activeChannel) return;
+		const conv = activeConversation();
+		if (!file || !connected || !loggedInUser || !conv) return;
 		if (file.size > MAX_FILE_BYTES) {
 			pushSys(
-				activeChannel,
+				conv.kind,
+				conv.key,
 				'File is too large. Maximum size is 1 GB.',
 				'err',
 			);
@@ -789,7 +1080,8 @@
 		}
 		if (currentUpload) {
 			pushSys(
-				activeChannel,
+				conv.kind,
+				conv.key,
 				'An upload is already in progress. Wait for it to finish or cancel it.',
 				'err',
 			);
@@ -797,7 +1089,7 @@
 		}
 
 		const uploadId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-		const channel = activeChannel;
+		const { kind, key } = conv;
 		const socket = ws;
 		const upload = { id: uploadId, cancelled: false };
 		currentUpload = upload;
@@ -805,13 +1097,23 @@
 
 		try {
 			socket.send(
-				JSON.stringify({
-					type: 'upload_start',
-					upload_id: uploadId,
-					channel,
-					filename: file.name,
-					size: file.size,
-				}),
+				JSON.stringify(
+					kind === 'dm'
+						? {
+								type: 'dm_upload_start',
+								upload_id: uploadId,
+								to: key,
+								filename: file.name,
+								size: file.size,
+							}
+						: {
+								type: 'upload_start',
+								upload_id: uploadId,
+								channel: key,
+								filename: file.name,
+								size: file.size,
+							},
+				),
 			);
 
 			let offset = 0;
@@ -846,7 +1148,7 @@
 					}),
 				);
 			}
-			pushSys(channel, escapeHtml(message), 'err');
+			pushSys(kind, key, escapeHtml(message), 'err');
 		} finally {
 			if (currentUpload === upload) currentUpload = null;
 			clearUploadProgress();
@@ -905,22 +1207,30 @@
 	});
 
 	function sendMessage() {
-		if (!connected || !loggedInUser || !activeChannel) return;
+		if (!connected || !loggedInUser) return;
+		const conv = activeConversation();
+		if (!conv) return;
 		const text = el.messageInput.value.trim();
 		if (!text) return;
-		// Slash-commands (/kick, /ping, …) are just sent as normal chat text —
-		// the server recognizes the leading "/" and checks admin rights itself,
-		// so there's nothing special to do here.
-		ws.send(
-			JSON.stringify({ type: 'message', channel: activeChannel, text }),
-		);
+		if (conv.kind === 'dm') {
+			ws.send(JSON.stringify({ type: 'dm', to: conv.key, text }));
+		} else {
+			// Slash-commands (/kick, /ping, …) are just sent as normal chat
+			// text — the server recognizes the leading "/" and checks admin
+			// rights itself, so there's nothing special to do here.
+			ws.send(
+				JSON.stringify({ type: 'message', channel: conv.key, text }),
+			);
+		}
 		el.messageInput.value = '';
 		el.messageInput.style.height = 'auto';
 	}
 
 	// ---- init ----
 	setConnectionUI();
+	renderTabs();
 	renderChannelList();
+	renderDmList();
 	renderMessages();
 	updateComposerState();
 })();
