@@ -788,6 +788,8 @@
 
 	function switchChannel(name, opts = {}) {
 		const { announce = true } = opts;
+		if (activeChannel !== name || activeTab !== 'channels')
+			clearReplyDraft();
 		activeTab = 'channels';
 		activeChannel = name;
 		const data = ensureChannel(name);
@@ -810,6 +812,7 @@
 	}
 
 	function switchDm(user) {
+		if (activeDmUser !== user || activeTab !== 'dms') clearReplyDraft();
 		activeTab = 'dms';
 		activeDmUser = user;
 		const data = ensureDm(user);
@@ -885,7 +888,20 @@
 
 	function buildReplyQuote(item) {
 		if (!item.replyTo) return null;
-		const original = messagesById.get(item.replyTo);
+		const indexed = messagesById.get(item.replyTo);
+		// History and live events can arrive in separate WebSocket messages.
+		// Resolve from the currently rendered conversation as a second source of
+		// truth so a perfectly valid reply never becomes "Not available" merely
+		// because the global index has not caught up yet.
+		const conv = activeConversation();
+		const localOriginal = conv?.data.messages.find(
+			(message) => message.id === item.replyTo,
+		);
+		const original =
+			indexed ||
+			(localOriginal
+				? { kind: conv.kind, key: conv.key, item: localOriginal }
+				: null);
 		const quote = document.createElement('div');
 		quote.className = 'msg-reply-quote';
 		const author = document.createElement('div');
@@ -1184,7 +1200,42 @@
 		return wrap;
 	}
 
-	function renderMessages() {
+	function isNearBottom() {
+		return (
+			el.messages.scrollHeight -
+				el.messages.scrollTop -
+				el.messages.clientHeight <
+			48
+		);
+	}
+
+	function scrollMessagesToBottom(force = true) {
+		if (!force && !isNearBottom()) return;
+		const apply = () => {
+			el.messages.scrollTop = el.messages.scrollHeight;
+		};
+		// The first layout pass can still be incomplete (especially when an
+		// attachment is involved). Do it now and again after the browser has
+		// committed the new DOM.
+		apply();
+		requestAnimationFrame(() => {
+			apply();
+			requestAnimationFrame(apply);
+		});
+	}
+
+	function mergeHistoryMessages(historyMessages, liveMessages) {
+		const result = [];
+		const seen = new Set();
+		for (const item of [...historyMessages, ...liveMessages]) {
+			if (item.id && seen.has(item.id)) continue;
+			if (item.id) seen.add(item.id);
+			result.push(item);
+		}
+		return result;
+	}
+
+	function renderMessages({ forceBottom = true } = {}) {
 		el.messages.innerHTML = '';
 		const conv = activeConversation();
 		if (!conv) {
@@ -1289,6 +1340,9 @@
 						img.alt = item.filename || 'uploaded image';
 						img.loading = 'lazy';
 						img.onerror = () => img.remove();
+						img.addEventListener('load', () =>
+							scrollMessagesToBottom(false),
+						);
 						wrap.appendChild(img);
 					} else {
 						const video = document.createElement('video');
@@ -1353,7 +1407,7 @@
 			}
 			el.messages.appendChild(row);
 		}
-		el.messages.scrollTop = el.messages.scrollHeight;
+		scrollMessagesToBottom(forceBottom);
 	}
 
 	/** Indexes a message/image item by its server-assigned id, if it has
@@ -1486,6 +1540,8 @@
 	function clearReplyDraft() {
 		replyDraft = null;
 		el.replyPreview.hidden = true;
+		el.replyPreviewAuthor.textContent = '';
+		el.replyPreviewText.textContent = '';
 	}
 
 	el.replyPreviewCancel.addEventListener('click', clearReplyDraft);
@@ -1624,9 +1680,12 @@
 				);
 				for (const item of historyMessages)
 					registerMessage('channel', msg.channel, item);
-				data.messages = historyMessages.concat(data.messages);
+				data.messages = mergeHistoryMessages(
+					historyMessages,
+					data.messages,
+				);
 				if (activeTab === 'channels' && msg.channel === activeChannel)
-					renderMessages();
+					renderMessages({ forceBottom: true });
 				break;
 			}
 			case 'message': {
@@ -1751,9 +1810,12 @@
 				// Same reasoning as channel history: prepend, don't replace —
 				// a live DM could already have arrived (and been rendered)
 				// before this backlog reply came back.
-				data.messages = historyMessages.concat(data.messages);
+				data.messages = mergeHistoryMessages(
+					historyMessages,
+					data.messages,
+				);
 				if (activeTab === 'dms' && activeDmUser === other)
-					renderMessages();
+					renderMessages({ forceBottom: true });
 				break;
 			}
 			case 'dm': {
@@ -2037,6 +2099,9 @@
 			socket.send(
 				JSON.stringify({ type: 'upload_end', upload_id: uploadId }),
 			);
+			// An upload is a sent message too: don't leave the composer stuck
+			// in the previous reply state after the file is accepted.
+			clearReplyDraft();
 		} catch (err) {
 			const message =
 				err && err.message === 'cancelled'

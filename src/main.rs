@@ -118,12 +118,22 @@ struct AppState {
     dm_history: HashMap<(String, String), Vec<DmHistoryItem>>,
     /// Where per-pair DM conversation logs are persisted.
     dm_history_dir: PathBuf,
-    /// Reactions on any message (channel or DM), keyed by message id, then
-    /// emoji, then the set of usernames who reacted with it. Deliberately
-    /// in-memory only, not persisted to disk — reactions are treated as
-    /// ephemeral flair rather than part of the durable record, so they
-    /// reset on a server restart even for messages loaded from history.
+    /// Append-only reaction events. Current reaction state is reconstructed
+    /// from this log at startup, so reactions survive restarts/relogins.
+    reaction_history_path: PathBuf,
+    /// Current reaction state, keyed by message id, then emoji, then the set
+    /// of usernames who reacted with it. The state is reconstructed from the
+    /// append-only reaction event log at startup.
     reactions: HashMap<String, HashMap<String, HashSet<String>>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct ReactionHistoryItem {
+    message_id: String,
+    emoji: String,
+    user: String,
+    display_name: String,
+    added: bool,
 }
 
 #[derive(Deserialize)]
@@ -512,6 +522,7 @@ async fn run_server(bind: String, dir: PathBuf) -> Result<()> {
     let images_dir = dir.join("images");
     let history_dir = dir.join("channel_history");
     let dm_history_dir = dir.join("dm_history");
+    let reaction_history_path = dir.join("reactions.jsonl");
 
     fs::create_dir_all(&pfp_dir)
         .with_context(|| format!("creating pfp directory {}", pfp_dir.display()))?;
@@ -624,6 +635,44 @@ async fn run_server(bind: String, dir: PathBuf) -> Result<()> {
         }
     }
 
+    // Reconstruct reaction state from the append-only event log. This is
+    // deliberately separate from message history so reactions can be
+    // restored for both persistent channels and DMs without changing the
+    // on-disk message format.
+    let mut reactions: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
+    if let Ok(contents) = fs::read_to_string(&reaction_history_path) {
+        for (line_no, line) in contents.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<ReactionHistoryItem>(line) {
+                Ok(event) => {
+                    let emojis = reactions.entry(event.message_id).or_default();
+                    let users = emojis.entry(event.emoji).or_default();
+                    if event.added {
+                        users.insert(event.user);
+                    } else {
+                        users.remove(&event.user);
+                        if users.is_empty() {
+                            // The empty emoji entry is cleaned below.
+                        }
+                    }
+                    emojis.retain(|_, users| !users.is_empty());
+                    if emojis.is_empty() {
+                        // Keep the map tidy; the outer entry is removed below.
+                    }
+                }
+                Err(err) => eprintln!(
+                    "warning: skipping malformed reaction history line {}:{}: {}",
+                    reaction_history_path.display(),
+                    line_no + 1,
+                    err
+                ),
+            }
+        }
+        reactions.retain(|_, emojis| !emojis.is_empty());
+    }
+
     let state = Arc::new(Mutex::new(AppState {
         users,
         sessions: HashMap::new(),
@@ -639,7 +688,8 @@ async fn run_server(bind: String, dir: PathBuf) -> Result<()> {
         history_dir,
         dm_history: HashMap::new(),
         dm_history_dir,
-        reactions: HashMap::new(),
+        reaction_history_path,
+        reactions,
     }));
 
     let app = Router::new()
@@ -1432,9 +1482,10 @@ async fn process_client_message(
                         &state,
                         ServerMessage::History {
                             channel: channel_name.clone(),
-                            items,
+                            items: items.clone(),
                         },
                     );
+                    send_reactions_for_items(id, &state, items.iter().filter_map(history_item_id));
                 }
             }
             // Tell everyone else this user is now online, so their DM tab
@@ -1577,7 +1628,15 @@ async fn process_client_message(
                 return Ok(());
             }
             let items = load_dm_history(&mut state, &user, &with);
-            send_to(id, &state, ServerMessage::DmHistory { with, items });
+            send_to(
+                id,
+                &state,
+                ServerMessage::DmHistory {
+                    with: with.clone(),
+                    items: items.clone(),
+                },
+            );
+            send_reactions_for_items(id, &state, items.iter().filter_map(dm_history_item_id));
         }
         ClientMessage::Dm { to, text, reply_to } => {
             let user = user_name.as_ref().context("not logged in")?.clone();
@@ -1936,6 +1995,7 @@ async fn process_client_message(
             }
             let display_name = display_name_of(&state, &user);
             let added = toggle_reaction(&mut state, &message_id, &emoji, &user);
+            append_reaction_event(&mut state, &message_id, &emoji, &user, &display_name, added);
             broadcast(
                 &state,
                 &channel,
@@ -1960,6 +2020,7 @@ async fn process_client_message(
             }
             let display_name = display_name_of(&state, &user);
             let added = toggle_reaction(&mut state, &message_id, &emoji, &user);
+            append_reaction_event(&mut state, &message_id, &emoji, &user, &display_name, added);
             let reaction = ServerMessage::Reaction {
                 message_id,
                 emoji,
@@ -2006,9 +2067,7 @@ fn display_name_of(state: &AppState, user: &str) -> String {
 }
 
 /// Toggles `user`'s reaction with `emoji` on `message_id`: adds it if they
-/// hadn't reacted with that emoji yet, removes it if they had. Returns
-/// whether it ended up added (true) or removed (false), so the caller can
-/// tell clients which way to update their tally.
+/// hadn't reacted with that emoji yet, removes it if they had.
 fn toggle_reaction(state: &mut AppState, message_id: &str, emoji: &str, user: &str) -> bool {
     let emojis = state.reactions.entry(message_id.to_string()).or_default();
     let users = emojis.entry(emoji.to_string()).or_default();
@@ -2023,6 +2082,78 @@ fn toggle_reaction(state: &mut AppState, message_id: &str, emoji: &str, user: &s
     } else {
         users.insert(user.to_string());
         true
+    }
+}
+
+/// Append one reaction toggle to the durable reaction event log. The live
+/// reaction state remains in memory for fast UI updates; the log is replayed
+/// at startup to reconstruct that state.
+fn append_reaction_event(
+    state: &mut AppState,
+    message_id: &str,
+    emoji: &str,
+    user: &str,
+    display_name: &str,
+    added: bool,
+) {
+    let event = ReactionHistoryItem {
+        message_id: message_id.to_string(),
+        emoji: emoji.to_string(),
+        user: user.to_string(),
+        display_name: display_name.to_string(),
+        added,
+    };
+    if let Ok(line) = serde_json::to_string(&event) {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&state.reaction_history_path)
+        {
+            use std::io::Write as _;
+            let _ = writeln!(file, "{}", line);
+        }
+    }
+}
+
+fn history_item_id(item: &HistoryItem) -> Option<&str> {
+    match item {
+        HistoryItem::Message { id, .. } | HistoryItem::Image { id, .. } => Some(id),
+    }
+}
+
+fn dm_history_item_id(item: &DmHistoryItem) -> Option<&str> {
+    match item {
+        DmHistoryItem::Message { id, .. } | DmHistoryItem::Image { id, .. } => Some(id),
+    }
+}
+
+/// Replays the current reaction state for a set of messages after their
+/// history has been delivered. Each active user/emoji pair is sent as an
+/// `added` reaction, which lets the existing client-side renderer rebuild the
+/// same reaction pills without introducing a second wire format.
+fn send_reactions_for_items<'a, I>(id: &str, state: &AppState, message_ids: I)
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    for message_id in message_ids {
+        let Some(emojis) = state.reactions.get(message_id) else {
+            continue;
+        };
+        for (emoji, users) in emojis {
+            for user in users {
+                send_to(
+                    id,
+                    state,
+                    ServerMessage::Reaction {
+                        message_id: message_id.to_string(),
+                        emoji: emoji.clone(),
+                        user: user.clone(),
+                        display_name: display_name_of(state, user),
+                        added: true,
+                    },
+                );
+            }
+        }
     }
 }
 
